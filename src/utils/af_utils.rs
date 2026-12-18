@@ -191,6 +191,18 @@ impl Chemistry {
         }
     }
 
+    pub fn seqproc_config(&self) -> Option<&crate::utils::chem_utils::SeqprocConfig> {
+        match self {
+            Chemistry::Custom(custom_chem) => custom_chem.seqproc(),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_seqproc(&self) -> bool {
+        self.seqproc_config().is_some()
+    }
+
     pub fn from_str(
         index_type: &IndexType,
         custom_chem_p: &Path,
@@ -235,6 +247,18 @@ impl Chemistry {
                 {
                     info!(
                         "custom chemistry {} maps to geometry {}",
+                        s,
+                        chem.geometry()
+                    );
+                    Chemistry::Custom(Box::new(chem))
+                } else if let Some(chem) =
+                    crate::utils::chem_utils::get_single_custom_chem_from_reader(
+                        include_str!("../../resources/chemistries.json").as_bytes(),
+                        chem_str,
+                    )?
+                {
+                    info!(
+                        "bundled chemistry {} maps to geometry {}",
                         s,
                         chem.geometry()
                     );

@@ -1,11 +1,11 @@
 use crate::core::io::write_json_pretty_atomic;
 use crate::utils::chem_utils::{
     CustomChemistry, CustomChemistryMap, ExpectedOri, LOCAL_PL_PATH_KEY, REMOTE_PL_URL_KEY,
-    custom_chem_hm_into_json, get_custom_chem_hm, get_single_custom_chem_from_file,
+    SeqprocConfig, custom_chem_hm_into_json, get_custom_chem_hm, get_single_custom_chem_from_file,
 };
 use crate::utils::constants::*;
 use crate::utils::prog_utils::{self, download_to_file_compute_hash};
-use crate::utils::{self, af_utils::*};
+use crate::utils::{self, af_utils::*, seqproc_utils, tchem_utils};
 use regex::Regex;
 
 use anyhow::{Context, Result, bail};
@@ -145,7 +145,12 @@ fn get_chem_def_from_json(
     json_src: &str,
     af_home_path: &Path,
     add_opts: &mut crate::simpleaf_commands::ChemistryAddOpts,
-) -> Result<(bool, Option<String>, Option<serde_json::Value>)> {
+) -> Result<(
+    bool,
+    Option<String>,
+    Option<serde_json::Value>,
+    Option<SeqprocConfig>,
+)> {
     let need_fetch_pl;
     let local_plist;
 
@@ -183,6 +188,7 @@ fn get_chem_def_from_json(
     add_opts.remote_url = source_chem.remote_pl_url().clone();
     add_opts.version = Some(source_chem.version().clone());
     let meta = source_chem.meta().clone();
+    let seqproc = source_chem.seqproc().cloned();
 
     if let Some(plist_name) = source_chem.plist_name().clone().map(PathBuf::from) {
         // check if the permit list is already one we have
@@ -204,7 +210,7 @@ fn get_chem_def_from_json(
         add_opts.local_url = None;
         need_fetch_pl = true;
     }
-    Ok((need_fetch_pl, local_plist, meta))
+    Ok((need_fetch_pl, local_plist, meta, seqproc))
 }
 
 /// Adds a chemistry to the local registry. The user provides a name,
@@ -233,6 +239,7 @@ pub fn add_chemistry(
     mut add_opts: crate::simpleaf_commands::ChemistryAddOpts,
 ) -> Result<()> {
     let meta: Option<serde_json::Value>;
+    let seqproc: Option<SeqprocConfig>;
     let need_fetch_pl;
     let mut local_plist = None;
 
@@ -240,10 +247,10 @@ pub fn add_chemistry(
         // try to get the chemistry entry from the provided JSON source
         match get_chem_def_from_json(&json_src, &af_home_path, &mut add_opts) {
             // successful
-            Ok((fpl, lplist, m)) => {
+            Ok((fpl, lplist, m, sp)) => {
                 // we can't bind declared variables directly in the match
                 // so we do this instead.
-                (need_fetch_pl, local_plist, meta) = (fpl, lplist, m);
+                (need_fetch_pl, local_plist, meta, seqproc) = (fpl, lplist, m, sp);
                 debug!(
                     "obtained chemistry definition from provided JSON source : {}",
                     json_src
@@ -262,6 +269,7 @@ pub fn add_chemistry(
         // if no provided JSON source, then meta is None and we need to
         // try and get the permit list
         meta = None;
+        seqproc = None;
         need_fetch_pl = true;
     }
 
@@ -408,6 +416,7 @@ pub fn add_chemistry(
         meta,
         sample_bc_list: None,
         probe_sets: None,
+        seqproc,
     };
 
     let mut chem_hm = get_custom_chem_hm(&chem_p)?;
@@ -589,10 +598,18 @@ pub fn clean_chemistries(
 
     let chem_hm = get_custom_chem_hm(&chem_p)?;
 
-    let used_pls = chem_hm
+    let mut used_pls = chem_hm
         .values()
         .filter_map(|v| v.plist_name().as_ref().map(|s| plist_path.join(s)))
         .collect::<HashSet<PathBuf>>();
+    for (cname, chem) in &chem_hm {
+        if let Some(sp) = chem.seqproc() {
+            for (bind_name, res) in &sp.resources {
+                let cache_name = seqproc_utils::resource_cache_filename(cname, bind_name, res);
+                used_pls.insert(plist_path.join(cache_name));
+            }
+        }
+    }
 
     let present_pls = std::fs::read_dir(&plist_path)?
         .filter_map(|de| {
@@ -834,6 +851,67 @@ pub fn fetch_chemistries(
                         fpath.display()
                     );
                 }
+            }
+            if fetch_chems.contains(k)
+                && let Some(sp_val) = v.get("seqproc")
+            {
+                let sp_cfg: SeqprocConfig = serde_json::from_value(sp_val.clone())
+                    .with_context(|| format!("invalid seqproc configuration for chemistry {k}"))?;
+                seqproc_utils::fetch_seqproc_assets(&af_home, k, &sp_cfg, fetch_opts.dry_run)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Detect the single-cell chemistry and read layout from sample FASTQ files
+/// using `tussl-chemistry` and display the resolved `simpleaf` chemistry name
+/// and execution route.
+pub fn detect_chemistry(
+    af_home_path: PathBuf,
+    detect_opts: crate::simpleaf_commands::ChemistryDetectOpts,
+) -> Result<()> {
+    let outcome = tchem_utils::detect_from_fastqs(
+        &af_home_path,
+        detect_opts.whitelist_dir.as_deref(),
+        &detect_opts.reads1,
+        detect_opts.reads2.as_deref(),
+        detect_opts.sample_reads,
+    )?;
+
+    if detect_opts.json {
+        let tchem_json: serde_json::Value = serde_json::from_str(
+            &outcome
+                .report
+                .to_json(&detect_opts.reads1, detect_opts.reads2.as_deref())
+                .map_err(|e| anyhow::anyhow!("failed to serialize tussl-chemistry report: {e}"))?,
+        )?;
+        let out = json!({
+            "simpleaf": outcome.summary,
+            "tussl_chemistry": tchem_json,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        print!("{}", outcome.report.to_text(detect_opts.all));
+        println!("--- simpleaf resolution ---");
+        match &outcome.summary.simpleaf_chemistry {
+            Some(name) => {
+                println!(
+                    "chemistry : {name} (route: {}, swapped: {})",
+                    outcome.summary.route.as_deref().unwrap_or("direct"),
+                    outcome.summary.swapped
+                );
+            }
+            None => {
+                println!(
+                    "chemistry : none ({})",
+                    outcome
+                        .summary
+                        .guidance
+                        .as_deref()
+                        .unwrap_or(&outcome.summary.verdict)
+                );
             }
         }
     }

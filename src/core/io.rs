@@ -19,6 +19,31 @@ pub fn write_json_pretty<T: Serialize>(path: &Path, value: &T) -> anyhow::Result
     fs::write(path, payload).with_context(|| format!("could not write {}", path.display()))
 }
 
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).with_context(|| {
+        format!(
+            "could not create temporary file in {} for {}",
+            parent.display(),
+            path.display()
+        )
+    })?;
+    tmp.write_all(bytes)
+        .with_context(|| format!("could not write temporary file for {}", path.display()))?;
+    tmp.persist(path).map_err(|e| {
+        anyhow::anyhow!(
+            "could not atomically persist {}: {}",
+            path.display(),
+            e.error
+        )
+    })?;
+    Ok(())
+}
+
 pub fn write_json_pretty_atomic<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
     let payload = serde_json::to_string_pretty(value)
         .with_context(|| format!("Could not serialize JSON for {}.", path.display()))?;

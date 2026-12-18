@@ -4,8 +4,16 @@ Usage: simpleaf quant [OPTIONS] --chemistry <CHEMISTRY> --output <OUTPUT> --reso
 
 Options:
   -c, --chemistry <CHEMISTRY>
-          The name of a registered chemistry or a quoted string representing a custom geometry
-          specification
+          The name of a registered chemistry, `auto` to detect the chemistry from the reads via
+          `tussl-chemistry`, or a quoted string representing a custom geometry specification
+
+      --auto-allow-medium
+          When `--chemistry auto` is used, allow proceeding on Medium-confidence detection (by
+          default only High confidence is accepted automatically)
+
+      --tchem-whitelist-dir <DIR>
+          Optional explicit directory holding `tussl-chemistry` whitelists for `--chemistry auto`
+          (defaults to `$ALEVIN_FRY_HOME/tchem_whitelists/`)
 
   -o, --output <OUTPUT>
           Path to the output directory

@@ -7,4 +7,6 @@ pub mod probe_utils;
 pub mod prog_parsing_utils;
 pub mod prog_utils;
 pub mod remote;
+pub mod seqproc_utils;
+pub mod tchem_utils;
 pub mod workflow_utils;

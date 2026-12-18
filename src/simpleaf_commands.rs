@@ -601,9 +601,21 @@ fn ref_type_parser(s: &str) -> Result<ReferenceType, String> {
     .args(["index", "map_dir"])
 ))]
 pub struct MapQuantOpts {
-    /// The name of a registered chemistry or a quoted string representing a custom geometry specification.
+    /// The name of a registered chemistry, `auto` to detect the chemistry from
+    /// the reads via `tussl-chemistry`, or a quoted string representing a
+    /// custom geometry specification.
     #[arg(short, long)]
     pub chemistry: String,
+
+    /// When `--chemistry auto` is used, allow proceeding on Medium-confidence
+    /// detection (by default only High confidence is accepted automatically).
+    #[arg(long, hide_short_help = true)]
+    pub auto_allow_medium: bool,
+
+    /// Optional explicit directory holding `tussl-chemistry` whitelists for
+    /// `--chemistry auto` (defaults to `$ALEVIN_FRY_HOME/tchem_whitelists/`).
+    #[arg(long, hide_short_help = true, value_name = "DIR")]
+    pub tchem_whitelist_dir: Option<PathBuf>,
 
     /// Path to the output directory
     #[arg(short, long)]
@@ -1110,6 +1122,31 @@ pub struct ChemistryRefreshOpts {
     pub dry_run: bool,
 }
 
+/// Detect the single-cell chemistry and read layout from sample FASTQ files
+#[derive(Args, Clone, Debug)]
+#[command(arg_required_else_help = true)]
+pub struct ChemistryDetectOpts {
+    /// Path to read 1 FASTQ file (plain or gzipped)
+    #[arg(short = '1', long)]
+    pub reads1: PathBuf,
+    /// Optional path to read 2 FASTQ file (plain or gzipped)
+    #[arg(short = '2', long)]
+    pub reads2: Option<PathBuf>,
+    /// Number of reads to sample from each file
+    #[arg(long, default_value_t = tussl_chemistry::SAMPLE_READS_DEFAULT)]
+    pub sample_reads: usize,
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
+    /// Include all candidate layouts in human-readable text output
+    #[arg(long)]
+    pub all: bool,
+    /// Optional explicit directory holding `tussl-chemistry` whitelists
+    /// (defaults to `$ALEVIN_FRY_HOME/tchem_whitelists/`)
+    #[arg(long, value_name = "DIR")]
+    pub whitelist_dir: Option<PathBuf>,
+}
+
 #[derive(Debug, Subcommand)]
 #[command(arg_required_else_help = true)]
 pub enum ChemistryCommand {
@@ -1119,6 +1156,7 @@ pub enum ChemistryCommand {
     Clean(ChemistryCleanOpts),
     Lookup(ChemistryLookupOpts),
     Fetch(ChemistryFetchOpts),
+    Detect(ChemistryDetectOpts),
 }
 
 #[derive(Args, Clone, Debug)]

@@ -20,6 +20,7 @@ include = [
   "/src/utils/af_utils/*.rs",
   "/src/atac/*.rs",
   "/src/simpleaf_commands/*.rs",
+  "/resources/**",
   "/Cargo.toml",
   "/Cargo.lock",
   "/README.md",
@@ -101,6 +102,14 @@ regex = { version = "1.11.1", default-features = false, features = [
 tempfile = "3.20"
 ureq = { version = "3.0.11", features = ["json"] }
 file-requirements = "0.1.0"
+tussl-chemistry = "0.1.0"
+sha2 = "0.10"
+
+[dev-dependencies]
+# Used in integration tests to validate and compile-check every bundled
+# `resources/seqproc/*.geom` script without adding `seqproc` to the `simpleaf`
+# release binary.
+seqproc = { path = "../seqproc" }
 
 # The profile that 'cargo dist' will build with
 [profile.dist]

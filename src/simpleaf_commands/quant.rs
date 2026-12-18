@@ -5,6 +5,8 @@ use crate::utils::probe_utils;
 use crate::utils::prog_parsing_utils;
 use crate::utils::prog_utils;
 use crate::utils::prog_utils::ReqProgs;
+use crate::utils::seqproc_utils::{self, PreparedSeqprocRun};
+use crate::utils::tchem_utils::{self, AutoDetectSummary};
 
 use anyhow::{Context, bail};
 use serde_json::json;
@@ -248,6 +250,9 @@ struct QuantSetup {
     ori: ExpectedOri,
     filter_meth: CellFilterMethod,
     threads: u32,
+    seqproc_run: Option<PreparedSeqprocRun>,
+    swap_mates: bool,
+    auto_detect: Option<AutoDetectSummary>,
 }
 
 #[derive(Debug)]
@@ -350,7 +355,36 @@ fn resolve_quant_setup(
     }
 
     let custom_chem_p = af_home_path.join(CHEMISTRIES_PATH);
-    let chem = Chemistry::from_str(&index_type, &custom_chem_p, &opts.chemistry)?;
+    let (chem_str, swap_mates, auto_detect) = if opts.chemistry.eq_ignore_ascii_case("auto") {
+        let r1 = opts
+            .reads1
+            .as_ref()
+            .and_then(|v| v.first())
+            .context("`--chemistry auto` requires `--reads1` (`-1`) FASTQ input.")?;
+        let r2 = opts
+            .reads2
+            .as_ref()
+            .and_then(|v| v.first())
+            .context("`--chemistry auto` requires `--reads2` (`-2`) FASTQ input.")?;
+        prog_utils::check_files_exist(&[r1.clone(), r2.clone()])?;
+        let resolved = tchem_utils::resolve_auto_for_quant(
+            af_home_path,
+            opts.tchem_whitelist_dir.as_deref(),
+            r1,
+            r2,
+            tussl_chemistry::SAMPLE_READS_DEFAULT,
+            opts.auto_allow_medium,
+        )?;
+        (
+            resolved.simpleaf_chemistry,
+            resolved.swapped,
+            Some(resolved.summary),
+        )
+    } else {
+        (opts.chemistry.clone(), false, None)
+    };
+
+    let chem = Chemistry::from_str(&index_type, &custom_chem_p, &chem_str)?;
     let ori = if let Some(o) = &opts.expected_ori {
         ExpectedOri::from_str(o).with_context(|| {
             format!(
@@ -361,6 +395,33 @@ fn resolve_quant_setup(
         })?
     } else {
         chem.expected_ori()
+    };
+
+    // Fail fast if a seqproc-backed chemistry is requested with a piscem build
+    // that does not support `--seqproc-geom`, and materialize its `.geom` +
+    // bound whitelist resources before running mapping.
+    let seqproc_run = if let Some(sp_cfg) = chem.seqproc_config() {
+        if let IndexType::Piscem(_) = &index_type {
+            let piscem = rp
+                .piscem
+                .as_ref()
+                .context("A piscem index is being used, but piscem program info is missing.")?;
+            if !prog_utils::PiscemCapabilities::detect(&piscem.exe_path).map_sc_seqproc_geom {
+                return Err(prog_utils::missing_piscem_seqproc_support(
+                    &piscem.exe_path,
+                    chem.as_str(),
+                ));
+            }
+            Some(seqproc_utils::prepare_seqproc_run(
+                af_home_path,
+                chem.as_str(),
+                sp_cfg,
+            )?)
+        } else {
+            None
+        }
+    } else {
+        None
     };
 
     let mut filter_meth_opt = None;
@@ -380,6 +441,20 @@ fn resolve_quant_setup(
                 );
             }
         } else {
+            if let Some(sp_cfg) = chem.seqproc_config()
+                && sp_cfg.barcodes_corrected_in_seqproc
+                && let Chemistry::Custom(cc) = &chem
+                && cc.plist_name().is_none()
+            {
+                bail!(
+                    "Chemistry '{}' corrects cell barcodes per-segment during in-memory `seqproc` \
+                     preprocessing and does not use a flat single-column unfiltered permit list \
+                     (its combinatorial barcode space is multi-segment). Re-run with `--knee`, \
+                     `--forced-cells <N>`, `--expect-cells <N>`, or supply an explicit whitelist \
+                     file with `--explicit-pl <FILE>` (or `--unfiltered-pl <FILE>`).",
+                    chem.as_str()
+                );
+            }
             let pl_res = get_permit_if_absent(af_home_path, &chem)?;
             match pl_res {
                 PermitListResult::DownloadSuccessful(p) | PermitListResult::AlreadyPresent(p) => {
@@ -426,6 +501,9 @@ fn resolve_quant_setup(
         ori,
         filter_meth: filter_meth_opt.context("No valid filtering strategy was provided!")?,
         threads,
+        seqproc_run,
+        swap_mates,
+        auto_detect,
     };
     Ok((setup, pl_info))
 }
@@ -489,10 +567,28 @@ fn run_mapping_stage(
                 opts.decode
                     .append_to(&mut piscem_quant_cmd, &opts.output, None)?;
 
+                let (effective_r1, effective_r2) = if setup.swap_mates {
+                    (reads2.as_slice(), reads1.as_slice())
+                } else {
+                    (reads1.as_slice(), reads2.as_slice())
+                };
+
+                let geometry_arg = if let Some(sp) = &setup.seqproc_run {
+                    piscem_quant_cmd.arg("--seqproc-geom").arg(&sp.geom_path);
+                    for (bind_name, bind_path) in &sp.binds {
+                        piscem_quant_cmd
+                            .arg("--seqproc-bind")
+                            .arg(format!("{bind_name}={}", bind_path.display()));
+                    }
+                    sp.output_geometry.as_str()
+                } else {
+                    setup.chem.fragment_geometry_str()
+                };
+
                 add_fragment_library_to_piscem(
-                    setup.chem.fragment_geometry_str(),
-                    reads1,
-                    reads2,
+                    geometry_arg,
+                    effective_r1,
+                    effective_r2,
                     &mut piscem_quant_cmd,
                 )?;
 
@@ -577,6 +673,26 @@ fn run_quant_stage(
         }
         IndexType::NoIndex => pre_mapped_map_info(&mapping.map_output),
     };
+    if let Some(sp) = mapping_log.get("seqproc") {
+        let total = sp["total_fragments"].as_u64().unwrap_or(0);
+        let accepted = sp["accepted_fragments"].as_u64().unwrap_or(0);
+        let rejected = sp["rejected_fragments"].as_u64().unwrap_or(0);
+        let pct_accepted = if total > 0 {
+            accepted as f64 / total as f64 * 100.0
+        } else {
+            0.0
+        };
+        info!(
+            "seqproc preprocessing summary: {accepted}/{total} fragments accepted ({pct_accepted:.1}%), {rejected} rejected"
+        );
+        if total > 0 && rejected * 2 > total {
+            warn!(
+                "More than 50% of fragments ({rejected}/{total}) were rejected during seqproc preprocessing \
+                 for chemistry '{}'. Verify that the chemistry, kit version, and R1/R2 mate orientation match your data.",
+                setup.chem.as_str()
+            );
+        }
+    }
     let map_info_path = gpl_output.join("simpleaf_map_info.json");
     let map_info_file = std::fs::File::create(map_info_path)?;
     serde_json::to_writer(map_info_file, &mapping_log)?;
@@ -687,6 +803,7 @@ fn run_quant_stage(
 
 fn write_quant_log(
     opts: &MapQuantOpts,
+    setup: &QuantSetup,
     mapping: &MappingStageOutput,
     quant_stage: &QuantStageOutput,
     convert_duration: Option<Duration>,
@@ -722,6 +839,9 @@ fn write_quant_log(
     ) {
         af_quant_info["quant_outputs"] = outputs;
     }
+    if let Some(auto_detect) = &setup.auto_detect {
+        af_quant_info["auto_detect"] = json!(auto_detect);
+    }
 
     io::write_json_pretty_atomic(&af_quant_info_file, &af_quant_info)?;
     Ok(())
@@ -740,7 +860,7 @@ pub fn map_and_quant(af_home_path: &Path, opts: MapQuantOpts) -> anyhow::Result<
         convert_duration = Some(convert_start.elapsed());
     }
 
-    write_quant_log(&opts, &mapping, &quant_stage, convert_duration)
+    write_quant_log(&opts, &setup, &mapping, &quant_stage, convert_duration)
 }
 
 #[cfg(test)]
@@ -775,6 +895,9 @@ mod tests {
             ori: ExpectedOri::Forward,
             filter_meth: CellFilterMethod::KneeFinding,
             threads: 1,
+            seqproc_run: None,
+            swap_mates: false,
+            auto_detect: None,
         }
     }
 

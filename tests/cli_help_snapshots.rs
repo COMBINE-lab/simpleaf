@@ -38,6 +38,10 @@ fn snapshot_cases() -> Vec<(&'static str, Vec<&'static str>)> {
             "simpleaf_chemistry_fetch___help.txt",
             vec!["chemistry", "fetch", "--help"],
         ),
+        (
+            "simpleaf_chemistry_detect___help.txt",
+            vec!["chemistry", "detect", "--help"],
+        ),
         ("simpleaf_inspect___help.txt", vec!["inspect", "--help"]),
         ("simpleaf_set_paths___help.txt", vec!["set-paths", "--help"]),
         (
