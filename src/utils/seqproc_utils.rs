@@ -221,6 +221,70 @@ pub fn normalize_vendor_whitelist(raw: &[u8], recipe: &str) -> Result<Vec<u8>> {
                 out.push('\n');
             }
         }
+        "parse-v3-r1-well-map" => {
+            // `bc_data_n208_R1_v3_3.csv`: columns `bci,sequence,uid,well,stype`.
+            // Map every oligo-dT (`T`), random-hexamer (`R`), and extra (`X`)
+            // barcode to the canonical oligo-dT (`T`) barcode of the same well
+            // so oligo-dT and random-hexamer reads from the same cell merge.
+            let mut well_to_t = std::collections::BTreeMap::new();
+            let mut rows = Vec::new();
+            for line in cleaned.lines().skip(1) {
+                let cols: Vec<&str> = line.split(',').collect();
+                if cols.len() >= 5 && !cols[1].is_empty() && !cols[3].is_empty() {
+                    let seq = cols[1];
+                    let well = cols[3];
+                    let stype = cols[4];
+                    if stype == "T" {
+                        well_to_t.insert(well, seq);
+                    }
+                    rows.push((seq, well));
+                }
+            }
+            let mut pairs = BTreeSet::new();
+            for (seq, well) in rows {
+                let canonical = well_to_t.get(well).ok_or_else(|| {
+                    anyhow!("parse-v3-r1-well-map: missing canonical 'T' barcode for well '{well}'")
+                })?;
+                pairs.insert((seq, *canonical));
+            }
+            for (src, dst) in pairs {
+                out.push_str(src);
+                out.push('\t');
+                out.push_str(dst);
+                out.push('\n');
+            }
+        }
+        "splitseq-r1-well-map" => {
+            // `SPLiT-seq_Round1_bc.csv` (Rosenberg et al. 2018): 96 rows in
+            // plate order where rows 0..48 are oligo-dT primers and rows 48..96
+            // are random-hexamer primers for the same 48 wells. Map each
+            // random-hexamer barcode to its paired oligo-dT well barcode.
+            let seqs: Vec<&str> = cleaned
+                .lines()
+                .skip(1)
+                .filter_map(|line| {
+                    let col = line.split(',').nth(1)?;
+                    (!col.is_empty()).then_some(col)
+                })
+                .collect();
+            if seqs.len() != 96 {
+                bail!(
+                    "splitseq-r1-well-map: expected 96 Round 1 barcodes, found {}",
+                    seqs.len()
+                );
+            }
+            let mut pairs = BTreeSet::new();
+            for (i, &src) in seqs.iter().enumerate() {
+                let dst = seqs[i % 48];
+                pairs.insert((src, dst));
+            }
+            for (src, dst) in pairs {
+                out.push_str(src);
+                out.push('\t');
+                out.push_str(dst);
+                out.push('\n');
+            }
+        }
         other => bail!("unknown whitelist normalization recipe '{other}'"),
     }
 
@@ -576,6 +640,36 @@ mod tests {
             normalize_vendor_whitelist(sliced, "slice:7:10").unwrap(),
             b"AAAAAAAAAA\nCCCCCCCCCC\n"
         );
+
+        // parse-v3-r1-well-map maps R and X barcodes onto canonical T well barcode
+        let parse_csv = concat!(
+            "bci,sequence,uid,well,stype\n",
+            "1,CATTCCTA,u1,A1,T\n",
+            "2,CTTCATCA,u2,A2,T\n",
+            "97,CATCATCC,u3,A1,R\n",
+            "98,CTGCTTTG,u4,A2,R\n",
+            "195,TCATTCGC,u5,A1,X\n",
+        );
+        assert_eq!(
+            normalize_vendor_whitelist(parse_csv.as_bytes(), "parse-v3-r1-well-map").unwrap(),
+            b"CATCATCC\tCATTCCTA\nCATTCCTA\tCATTCCTA\nCTGCTTTG\tCTTCATCA\nCTTCATCA\tCTTCATCA\nTCATTCGC\tCATTCCTA\n"
+        );
+
+        // splitseq-r1-well-map maps rows 48..96 (hexamer) onto rows 0..48 (oligo-dT)
+        let mut split_csv = String::from("Name,Sequence,RC\n");
+        for i in 0..96 {
+            let seq = format!("B{:07}", i);
+            split_csv.push_str(&format!("Round1_{:02},{seq},{seq}\n", i + 1));
+        }
+        let split_map = String::from_utf8(
+            normalize_vendor_whitelist(split_csv.as_bytes(), "splitseq-r1-well-map").unwrap(),
+        )
+        .unwrap();
+        let split_lines: Vec<&str> = split_map.lines().collect();
+        assert_eq!(split_lines.len(), 96);
+        assert!(split_lines.contains(&"B0000000\tB0000000"));
+        assert!(split_lines.contains(&"B0000048\tB0000000"));
+        assert!(split_lines.contains(&"B0000095\tB0000047"));
     }
 
     #[test]

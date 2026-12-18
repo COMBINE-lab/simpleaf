@@ -15,7 +15,9 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::path::Path;
 use tracing::{info, warn};
-use tussl_chemistry::{Confidence, ReadKind, Reads, Strand, Verdict, Whitelists, detect};
+use tussl_chemistry::{
+    Confidence, LibraryType, ReadKind, Reads, Strand, Verdict, Whitelists, detect,
+};
 
 /// Metadata for a single `tussl-chemistry` whitelist file (mirrors
 /// `TusslChemistry/data/lists.tsv`).
@@ -323,10 +325,6 @@ pub fn map_tchem_layout(layout_name: &str) -> DetectedRoute {
             simpleaf_name: "splitseq",
             uses_seqproc: true,
         },
-        "Parse Evercode WT" => DetectedRoute::Supported {
-            simpleaf_name: "parse-wt",
-            uses_seqproc: true,
-        },
         "Parse Evercode WT v3" => DetectedRoute::Supported {
             simpleaf_name: "parse-wt-v3",
             uses_seqproc: true,
@@ -363,16 +361,18 @@ pub fn map_tchem_layout(layout_name: &str) -> DetectedRoute {
             simpleaf_name: "scalebio-rna",
             uses_seqproc: true,
         },
-        "MGI DNBelab C4 / C-series HT" => DetectedRoute::Supported {
-            simpleaf_name: "mgi-c4",
-            uses_seqproc: true,
-        },
         "Illumina Single Cell 3' / PIPseq v3-v4" => DetectedRoute::Supported {
             simpleaf_name: "pipseq-v3-v4",
             uses_seqproc: true,
         },
 
-        // Special layouts with explicit guidance
+        // Special / unsupported layouts with explicit guidance
+        "Parse Evercode WT" => DetectedRoute::Unsupported {
+            guidance: "Detected Parse Evercode WT (v1/v2). Its Round 1 oligo-dT and random-hexamer well-pairing table is not public, so `simpleaf quant -c auto` cannot merge paired primers from the same cell (processing without that map would split each cell into two barcodes). Use Parse's `split-pipe` or register a custom seqproc `.geom` with your Round 1 well-mapping table.",
+        },
+        "MGI DNBelab C4 / C-series HT" => DetectedRoute::Unsupported {
+            guidance: "Detected MGI DNBelab C4 / C-series HT. True cell-level quantification requires merging multiple beads per droplet using the companion oligo library (e.g. via `dnbc4tools`). If you intentionally want unmerged bead-level quantification, pass `-c mgi-c4` explicitly.",
+        },
         "10x Flex v1" => DetectedRoute::Unsupported {
             guidance: "Detected 10x Flex v1 (probe-based Fixed RNA Profiling). Use `simpleaf multiplex-quant --chemistry 10x-flexv1-gex-3p` with the Flex probe set index instead of `simpleaf quant`.",
         },
@@ -756,6 +756,38 @@ pub fn resolve_auto_for_quant(
         );
     }
 
+    if let Some(lib_type) = outcome.report.library() {
+        match lib_type {
+            LibraryType::GeneExpression => {}
+            LibraryType::Vdj => {
+                bail!(
+                    "Auto-detection classified these reads as an immune receptor (V(D)J: TCR/BCR) \
+                     library (layout: {:?}) rather than whole-transcriptome gene expression. \
+                     `simpleaf quant` does not perform V(D)J receptor assembly.",
+                    outcome.summary.detected_layout
+                );
+            }
+            LibraryType::CrisprGuide | LibraryType::FeatureTag => {
+                bail!(
+                    "Auto-detection classified these reads as {} (layout: {:?}) rather than \
+                     whole-transcriptome gene expression. If you are intentionally quantifying \
+                     against a feature-barcoding / CRISPR index, pass `-c <chemistry>` explicitly \
+                     instead of `-c auto`.",
+                    lib_type.label(),
+                    outcome.summary.detected_layout
+                );
+            }
+            other => {
+                bail!(
+                    "Auto-detection classified these reads as non-gene-expression library type \
+                     `{other:?}` (layout: {:?}). Pass `-c <chemistry>` explicitly if you intend to \
+                     quantify this library.",
+                    outcome.summary.detected_layout
+                );
+            }
+        }
+    }
+
     match (outcome.route, outcome.confidence) {
         (
             Some(DetectedRoute::Supported {
@@ -876,7 +908,6 @@ mod tests {
 
         let seqproc_layouts = [
             ("SPLiT-seq (Rosenberg 2018)", "splitseq"),
-            ("Parse Evercode WT", "parse-wt"),
             ("Parse Evercode WT v3", "parse-wt-v3"),
             ("BD Rhapsody (original V1 beads)", "bd-rhapsody-v1"),
             ("BD Rhapsody (Enhanced Beads)", "bd-rhapsody-enhanced"),
@@ -886,7 +917,6 @@ mod tests {
             ("Singleron GEXSCOPE V3", "singleron-v3"),
             ("inDrops", "indrops-v2"),
             ("ScaleBio RNA", "scalebio-rna"),
-            ("MGI DNBelab C4 / C-series HT", "mgi-c4"),
             ("Illumina Single Cell 3' / PIPseq v3-v4", "pipseq-v3-v4"),
         ];
         for (layout, expected) in seqproc_layouts {
@@ -901,6 +931,8 @@ mod tests {
         }
 
         for unsupported in [
+            "Parse Evercode WT",
+            "MGI DNBelab C4 / C-series HT",
             "10x Flex v1",
             "Illumina Single Cell 3' RNA Prep / PIPseq V",
             "ScaleBio QuantumScale RNA",
@@ -958,7 +990,6 @@ mod tests {
         // without requiring a prior `simpleaf chemistry refresh`.
         for layout in [
             "SPLiT-seq (Rosenberg 2018)",
-            "Parse Evercode WT",
             "Parse Evercode WT v3",
             "BD Rhapsody (original V1 beads)",
             "BD Rhapsody (Enhanced Beads)",
@@ -968,7 +999,6 @@ mod tests {
             "Singleron GEXSCOPE V3",
             "inDrops",
             "ScaleBio RNA",
-            "MGI DNBelab C4 / C-series HT",
             "Illumina Single Cell 3' / PIPseq v3-v4",
         ] {
             let DetectedRoute::Supported {

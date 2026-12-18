@@ -261,10 +261,9 @@
       "resources": {
         "bc1": {
           "remote_url": "https://raw.githubusercontent.com/Teichlab/scg_lib_structs/3b61a870094889ece95a4daee3314b5186e849a5/data/SPLiT-seq/SPLiT-seq_Round1_bc.csv",
-          "recipe": "csv-column-2",
-          "sha256": "8c100ab73ceb375eeeca5994cf811899a6c058bf653388f291500f0464ef5096",
-          "tchem_file": "splitseq_round1.txt",
-          "identity_map": true
+          "recipe": "splitseq-r1-well-map",
+          "sha256": "7f91c939c1fbbc1c6428c3235d4b6c79bc9b046df40c0cbeb92510e6f11bd9bb",
+          "identity_map": false
         },
         "bc2": {
           "remote_url": "https://raw.githubusercontent.com/Teichlab/scg_lib_structs/3b61a870094889ece95a4daee3314b5186e849a5/data/SPLiT-seq/SPLiT-seq_Round2_bc.csv",
@@ -326,10 +325,9 @@
       "resources": {
         "bc1": {
           "remote_url": "https://raw.githubusercontent.com/mortazavilab/parse_pipeline/b156bbd63fb21acfb8e1c65c51f14e0ab49a6b78/barcodes/bc_data_n208_R1_v3_3.csv",
-          "recipe": "csv-column-2",
-          "sha256": "b1e3e31671b6326c7240a6b4a45c03e5f7745d7438db6aeab079781c21a46cf0",
-          "tchem_file": "parse_v3_round1.txt",
-          "identity_map": true
+          "recipe": "parse-v3-r1-well-map",
+          "sha256": "2bc8f295fd356831f25be617365fb56f8e74597bc5434fe36dcd3bbbb902d61f",
+          "identity_map": false
         },
         "bc23": {
           "remote_url": "https://raw.githubusercontent.com/mortazavilab/parse_pipeline/b156bbd63fb21acfb8e1c65c51f14e0ab49a6b78/barcodes/bc_data_R3_v3.csv",
