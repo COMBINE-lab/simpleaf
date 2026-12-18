@@ -109,7 +109,7 @@ sha2 = "0.10"
 # Used in integration tests to validate and compile-check every bundled
 # `resources/seqproc/*.geom` script without adding `seqproc` to the `simpleaf`
 # release binary.
-seqproc = { path = "../seqproc" }
+seqproc = "0.1.1"
 
 # The profile that 'cargo dist' will build with
 [profile.dist]
