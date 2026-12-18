@@ -114,3 +114,87 @@ fn commands_still_require_af_home() {
         stderr
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn quant_auto_chemistry_rejects_fifo_without_blocking() {
+    let binary = env!("CARGO_BIN_EXE_simpleaf");
+    let dir = tempdir().expect("unable to create temp workspace");
+    let af_home = dir.path().join("af_home");
+    let index_dir = dir.path().join("index");
+    let out_dir = dir.path().join("out");
+    std::fs::create_dir_all(&af_home).expect("create af_home");
+    std::fs::create_dir_all(&index_dir).expect("create index_dir");
+
+    let t2g = dir.path().join("t2g.tsv");
+    std::fs::write(&t2g, "tx1\tgene1\n").expect("write t2g");
+
+    let af_info = serde_json::json!({
+        "prog_info": {
+            "piscem": {"exe_path": "/bin/echo", "version": "0.24.0"},
+            "alevin_fry": {"exe_path": "/bin/echo", "version": "0.19.0"},
+            "macs": null
+        }
+    });
+    std::fs::write(
+        af_home.join("simpleaf_info.json"),
+        serde_json::to_string_pretty(&af_info).expect("serialize simpleaf_info.json"),
+    )
+    .expect("write simpleaf_info.json");
+
+    let index_json = serde_json::json!({
+        "index_type": "piscem",
+        "t2g_file": t2g.to_string_lossy()
+    });
+    std::fs::write(
+        index_dir.join("simpleaf_index.json"),
+        serde_json::to_string_pretty(&index_json).expect("serialize simpleaf_index.json"),
+    )
+    .expect("write simpleaf_index.json");
+
+    let fifo1 = dir.path().join("r1.fifo");
+    let fifo2 = dir.path().join("r2.fifo");
+    for fifo in [&fifo1, &fifo2] {
+        let status = Command::new("mkfifo")
+            .arg(fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success(), "mkfifo failed for {:?}", fifo);
+    }
+
+    let output = Command::new(binary)
+        .env("ALEVIN_FRY_HOME", &af_home)
+        .args([
+            "quant",
+            "-c",
+            "auto",
+            "-o",
+            &out_dir.to_string_lossy(),
+            "-r",
+            "cr-like",
+            "--knee",
+            "-i",
+            &index_dir.to_string_lossy(),
+            "-1",
+            &fifo1.to_string_lossy(),
+            "-2",
+            &fifo2.to_string_lossy(),
+        ])
+        .output()
+        .expect("failed to execute simpleaf quant");
+
+    assert!(
+        !output.status.success(),
+        "expected `simpleaf quant -c auto` to reject FIFO inputs"
+    );
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("seekable regular files") && combined.contains("not a regular file"),
+        "expected seekable-regular-file error for FIFO, got:\n{}",
+        combined
+    );
+}

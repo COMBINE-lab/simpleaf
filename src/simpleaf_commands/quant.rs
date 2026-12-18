@@ -366,6 +366,7 @@ fn resolve_quant_setup(
             .as_ref()
             .and_then(|v| v.first())
             .context("`--chemistry auto` requires `--reads2` (`-2`) FASTQ input.")?;
+        prog_utils::check_regular_files_for_auto_chemistry(&[r1.as_path(), r2.as_path()])?;
         prog_utils::check_files_exist(&[r1.clone(), r2.clone()])?;
         let resolved = tchem_utils::resolve_auto_for_quant(
             af_home_path,
