@@ -198,3 +198,14 @@ fn quant_auto_chemistry_rejects_fifo_without_blocking() {
         combined
     );
 }
+
+#[test]
+fn chemistry_detect_help_exposes_opt_in_blind_discover() {
+    let output = run_simpleaf_without_af_home(&["chemistry", "detect", "--help"]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("--blind-discover"),
+        "expected --blind-discover flag in help output:\n{stdout}"
+    );
+}
