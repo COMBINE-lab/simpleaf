@@ -133,24 +133,22 @@ fn write_json_pretty(path: &Path, value: &Value) -> Result<()> {
         .with_context(|| format!("Could not write {}", path.display()))
 }
 
+/// Parsed chemistry definition fields extracted from a JSON source.
+struct JsonChemDef {
+    need_fetch_pl: bool,
+    local_plist: Option<String>,
+    meta: Option<serde_json::Value>,
+    seqproc: Option<SeqprocConfig>,
+}
+
 /// Attempt to get the chemistry definition from the provided JSON file
 /// Check if the JSON file is local or remote. If remote, fetch the file first.
 /// Parse the JSON file, and look for the specific chemistry with the requested name.
-///
-/// Returns a tuple providing
-///     1. whether or not an attempt should be made to fetch a permit list for this chemistry
-///     2. the path to a local permit list file if it already exists
-///     3. any optional metadata (i.e. the "meta" field) associated with this chemistry definition.
 fn get_chem_def_from_json(
     json_src: &str,
     af_home_path: &Path,
     add_opts: &mut crate::simpleaf_commands::ChemistryAddOpts,
-) -> Result<(
-    bool,
-    Option<String>,
-    Option<serde_json::Value>,
-    Option<SeqprocConfig>,
-)> {
+) -> Result<JsonChemDef> {
     let need_fetch_pl;
     let local_plist;
 
@@ -210,7 +208,12 @@ fn get_chem_def_from_json(
         add_opts.local_url = None;
         need_fetch_pl = true;
     }
-    Ok((need_fetch_pl, local_plist, meta, seqproc))
+    Ok(JsonChemDef {
+        need_fetch_pl,
+        local_plist,
+        meta,
+        seqproc,
+    })
 }
 
 /// Adds a chemistry to the local registry. The user provides a name,
@@ -247,7 +250,12 @@ pub fn add_chemistry(
         // try to get the chemistry entry from the provided JSON source
         match get_chem_def_from_json(&json_src, &af_home_path, &mut add_opts) {
             // successful
-            Ok((fpl, lplist, m, sp)) => {
+            Ok(JsonChemDef {
+                need_fetch_pl: fpl,
+                local_plist: lplist,
+                meta: m,
+                seqproc: sp,
+            }) => {
                 // we can't bind declared variables directly in the match
                 // so we do this instead.
                 (need_fetch_pl, local_plist, meta, seqproc) = (fpl, lplist, m, sp);

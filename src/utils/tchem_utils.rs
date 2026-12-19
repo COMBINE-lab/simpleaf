@@ -443,24 +443,23 @@ pub fn load_or_prepare_whitelists(
         // Reuse already-cached simpleaf permit list if present and matching sha256.
         if let Some(pl_name) = entry.simpleaf_plist_name {
             let cached = plist_dir.join(pl_name);
-            if cached.is_file() {
-                if let Ok(bytes) = std::fs::read(&cached)
-                    && sha256_hex(&bytes) == entry.sha256
-                {
-                    link_or_copy(&cached, &dest).with_context(|| {
-                        format!(
-                            "failed to link cached permit list {} to {}",
-                            cached.display(),
-                            dest.display()
-                        )
-                    })?;
-                    info!(
-                        "Reused cached permit list {} for chemistry detection ({})",
-                        pl_name, entry.file
-                    );
-                    fetched_any = true;
-                    continue;
-                }
+            if cached.is_file()
+                && let Ok(bytes) = std::fs::read(&cached)
+                && sha256_hex(&bytes) == entry.sha256
+            {
+                link_or_copy(&cached, &dest).with_context(|| {
+                    format!(
+                        "failed to link cached permit list {} to {}",
+                        cached.display(),
+                        dest.display()
+                    )
+                })?;
+                info!(
+                    "Reused cached permit list {} for chemistry detection ({})",
+                    pl_name, entry.file
+                );
+                fetched_any = true;
+                continue;
             }
         }
 
