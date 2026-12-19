@@ -3,7 +3,7 @@ use crate::utils::constants::*;
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io::Read;
 use std::path::Path;
@@ -159,6 +159,55 @@ pub struct ProbeSetInfo {
     pub remote_url: Option<String>,
 }
 
+/// A named resource file (`--seqproc-bind NAME=PATH`) required by a seqproc `.geom` script.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SeqprocResource {
+    /// Content-addressed filename under `$ALEVIN_FRY_HOME/plist/`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plist_name: Option<String>,
+    /// Remote URL to download the upstream file when absent locally.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
+    /// Optional extraction recipe turning an upstream vendor file into a
+    /// one-barcode-per-line list (`"lines"`, `"csv-column-2"`, `"tsv-column-2"`,
+    /// `"quoted"`, `"quoted:<block>"`, `"slice:<start>:<len>"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<String>,
+    /// Optional expected SHA-256 digest (hex) of the extracted barcode list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// Optional matching filename under `$ALEVIN_FRY_HOME/tchem_whitelists/`
+    /// to reuse locally without re-downloading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tchem_file: Option<String>,
+    /// When `true`, format the extracted barcode list as a two-column identity
+    /// map (`<bc>\t<bc>`) for `seqproc`'s `map_with_mismatch`.
+    #[serde(default)]
+    pub identity_map: bool,
+}
+
+/// Configuration for chemistries preprocessed in memory by `piscem map-sc --seqproc-geom`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SeqprocConfig {
+    /// Geometry string emitted by the `.geom` script and passed to `piscem map-sc -g`.
+    pub output_geometry: String,
+    /// Relative filename of the `.geom` script under `$ALEVIN_FRY_HOME/seqproc/`
+    /// (also resolved from `simpleaf`'s bundled `resources/seqproc/` scripts).
+    pub geom_file: String,
+    /// Optional remote URL to download updated `.geom` files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geom_url: Option<String>,
+    /// Optional expected BLAKE3 digest (hex) of the `.geom` file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geom_blake3: Option<String>,
+    /// Named resource bindings (`NAME -> SeqprocResource`) forwarded via `--seqproc-bind`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resources: BTreeMap<String, SeqprocResource>,
+    /// Whether `seqproc` already corrects cell barcodes per-segment against whitelists.
+    #[serde(default)]
+    pub barcodes_corrected_in_seqproc: bool,
+}
+
 /// A CustomChemistry is a description of a chemistry that is not
 /// covered under the different built-in chemistries.  It defines the
 /// relevant information about how a chemistry should be defined including
@@ -184,6 +233,9 @@ pub struct CustomChemistry {
     /// Probe sets keyed by organism (for Flex protocols)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub probe_sets: Option<HashMap<String, ProbeSetInfo>>,
+    /// Optional in-memory `seqproc` preprocessing specification for complex chemistries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seqproc: Option<SeqprocConfig>,
 }
 
 /// The key to use to query a custom chemistry
@@ -207,6 +259,7 @@ impl CustomChemistry {
             meta: None,
             sample_bc_list: None,
             probe_sets: None,
+            seqproc: None,
         })
     }
     pub fn geometry(&self) -> &str {
@@ -254,6 +307,16 @@ impl CustomChemistry {
     pub fn is_flex_gex(&self) -> bool {
         self.protocol_type() == ProtocolType::FlexGex
     }
+
+    /// Optional in-memory `seqproc` preprocessing configuration.
+    pub fn seqproc(&self) -> Option<&SeqprocConfig> {
+        self.seqproc.as_ref()
+    }
+
+    /// Whether this chemistry routes through `piscem map-sc --seqproc-geom`.
+    pub fn is_seqproc(&self) -> bool {
+        self.seqproc.is_some()
+    }
 }
 
 impl fmt::Display for CustomChemistry {
@@ -266,6 +329,14 @@ impl fmt::Display for CustomChemistry {
         }
         if let Some(remote_pl_url) = self.remote_pl_url() {
             writeln!(f, "{}\t: {}", REMOTE_PL_URL_KEY, remote_pl_url)?;
+        }
+        if let Some(sp) = self.seqproc() {
+            writeln!(f, "seqproc geom\t: {}", sp.geom_file)?;
+            writeln!(f, "output geometry\t: {}", sp.output_geometry)?;
+            if !sp.resources.is_empty() {
+                let keys: Vec<&str> = sp.resources.keys().map(String::as_str).collect();
+                writeln!(f, "seqproc binds\t: {}", keys.join(", "))?;
+            }
         }
 
         if let Some(serde_json::Value::Object(meta)) = self.meta()
@@ -298,6 +369,9 @@ pub fn get_custom_chem_hm(custom_chem_p: &Path) -> Result<HashMap<String, Custom
     )?;
     for (k, v) in chem_hm.iter_mut() {
         validate_geometry(&v.geometry)?;
+        if let Some(sp) = &v.seqproc {
+            validate_geometry(&sp.output_geometry)?;
+        }
         v.name = k.clone();
     }
     Ok(chem_hm)
@@ -318,6 +392,10 @@ pub fn get_single_custom_chem_from_reader(
 ) -> Result<Option<CustomChemistry>> {
     let chem_hm: HashMap<String, CustomChemistry> = serde_json::from_reader(reader)?;
     if let Some(chem_v) = chem_hm.get(key) {
+        validate_geometry(&chem_v.geometry)?;
+        if let Some(sp) = &chem_v.seqproc {
+            validate_geometry(&sp.output_geometry)?;
+        }
         let mut custom_chem = chem_v.clone();
         custom_chem.name = key.to_owned();
         Ok(Some(custom_chem))
@@ -335,6 +413,10 @@ pub fn get_single_custom_chem_from_file(
         parse_resource_json_file(custom_chem_p, Some(CHEMISTRIES_URL))?,
     )?;
     if let Some(chem_v) = chem_hm.get(key) {
+        validate_geometry(&chem_v.geometry)?;
+        if let Some(sp) = &chem_v.seqproc {
+            validate_geometry(&sp.output_geometry)?;
+        }
         let mut custom_chem = chem_v.clone();
         custom_chem.name = key.to_owned();
         Ok(Some(custom_chem))

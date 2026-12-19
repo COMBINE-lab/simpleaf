@@ -553,6 +553,55 @@ pub fn missing_alevin_fry_option(alevin_fry: &Path, subcommand: &str, flag: &str
     )
 }
 
+/// Optional CLI capabilities detected from the configured `piscem` binary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PiscemCapabilities {
+    /// Whether `piscem map-sc` accepts `--seqproc-geom` for in-memory
+    /// preprocessing of complex read geometries.
+    pub map_sc_seqproc_geom: bool,
+}
+
+impl PiscemCapabilities {
+    pub fn from_help(map_sc_help: &str) -> Self {
+        Self {
+            map_sc_seqproc_geom: help_defines_flag(map_sc_help, "--seqproc-geom"),
+        }
+    }
+
+    pub fn detect(piscem: &Path) -> Self {
+        let help = match Command::new(piscem).arg("map-sc").arg("--help").output() {
+            Ok(out) if out.status.success() => {
+                let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+                text.push_str(&String::from_utf8_lossy(&out.stderr));
+                text
+            }
+            Ok(_) => String::new(),
+            Err(e) => {
+                warn!(
+                    "could not run `{} map-sc --help` ({}); assuming this piscem does not support --seqproc-geom",
+                    piscem.display(),
+                    e
+                );
+                String::new()
+            }
+        };
+        let caps = Self::from_help(&help);
+        debug!("piscem capabilities: {:?}", caps);
+        caps
+    }
+}
+
+/// The error when a seqproc-backed chemistry is requested with a `piscem`
+/// binary that was not built with `--seqproc-geom` support.
+pub fn missing_piscem_seqproc_support(piscem: &Path, chem_name: &str) -> anyhow::Error {
+    anyhow!(
+        "Chemistry '{chem_name}' requires in-memory `seqproc` preprocessing via `piscem map-sc --seqproc-geom`, \
+         but `{} map-sc --help` does not list `--seqproc-geom`. Upgrade `piscem` to a release built with \
+         `seqproc` support and re-run `simpleaf set-paths`.",
+        piscem.display()
+    )
+}
+
 /// Whether clap-style `help` text defines the long option `flag` (e.g.
 /// `--probe-mtx`). Only option lines count -- `  -x, --flag ...` or
 /// `      --flag ...` -- so a flag that is merely mentioned in another option's
@@ -724,6 +773,33 @@ pub fn check_files_exist(file_vec: &[PathBuf]) -> Result<()> {
         .build()
         .check()
         .map_err(|e| anyhow!("Required input files were missing; cannot proceed! {}", e))
+}
+
+/// Reject non-regular files (such as FIFOs / named pipes, process substitutions
+/// like `<(zcat ...)`, sockets, or character devices) when `--chemistry auto`
+/// needs to sample reads before launching the mapper.
+///
+/// Missing paths are ignored here so the subsequent [`check_files_exist`] call
+/// reports missing-file errors consistently. Symlinks are followed via
+/// [`std::fs::metadata`], so symlinks to regular files are accepted.
+pub fn check_regular_files_for_auto_chemistry(file_vec: &[&Path]) -> Result<()> {
+    for path in file_vec {
+        let Ok(meta) = std::fs::metadata(path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() && !meta.file_type().is_dir() {
+            bail!(
+                "`--chemistry auto` requires seekable regular files because it inspects the \
+                 first reads before launching the mapper, but '{}' is not a regular file \
+                 (for example, a FIFO / named pipe or shell process substitution). \
+                 Reading a non-seekable stream during auto-detection would drain or block \
+                 downstream mapping. Pass `--chemistry <name>` explicitly (or run \
+                 `simpleaf chemistry detect` on a regular file first).",
+                path.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The path of the piscem index artifact `<prefix>.<ext>`, formed by appending
@@ -1661,5 +1737,60 @@ Options:
             "unexpected error: {:#}",
             err
         );
+    }
+
+    #[test]
+    fn piscem_capabilities_detects_seqproc_geom_flag() {
+        let old_help = "\
+Options:
+  -g, --geometry <GEOMETRY>  geometry of barcode, umi and read
+";
+        assert!(!super::PiscemCapabilities::from_help(old_help).map_sc_seqproc_geom);
+
+        let new_help = "\
+Preprocessing:
+      --seqproc-geom <FILE>
+          optional seqproc `.geom` file to preprocess raw reads in memory
+      --seqproc-bind <NAME=PATH>
+          named resource binding
+";
+        assert!(super::PiscemCapabilities::from_help(new_help).map_sc_seqproc_geom);
+    }
+
+    #[test]
+    fn check_regular_files_for_auto_chemistry_accepts_regular_and_missing_and_rejects_fifo() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let regular = dir.path().join("r1.fastq");
+        std::fs::write(&regular, b"@r1\nACGT\n+\nIIII\n").expect("write regular");
+        let missing = dir.path().join("missing.fastq");
+
+        super::check_regular_files_for_auto_chemistry(&[regular.as_path(), missing.as_path()])
+            .expect("regular and missing paths should pass the stream guard");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = dir.path().join("r1_link.fastq");
+            symlink(&regular, &link).expect("create symlink to regular file");
+            super::check_regular_files_for_auto_chemistry(&[link.as_path()])
+                .expect("symlink to a regular file should be accepted");
+
+            let fifo = dir.path().join("r1.fifo");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo should be available on unix");
+            assert!(status.success(), "mkfifo failed");
+
+            let err =
+                super::check_regular_files_for_auto_chemistry(&[regular.as_path(), fifo.as_path()])
+                    .expect_err("FIFO should be rejected for --chemistry auto");
+            let msg = format!("{:#}", err);
+            assert!(
+                msg.contains("seekable regular files") && msg.contains("not a regular file"),
+                "unexpected error message: {}",
+                msg
+            );
+        }
     }
 }
