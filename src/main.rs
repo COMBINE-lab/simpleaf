@@ -1,6 +1,6 @@
 use chemistry::{
-    add_chemistry, clean_chemistries, fetch_chemistries, lookup_chemistry, refresh_chemistries,
-    remove_chemistry,
+    add_chemistry, clean_chemistries, detect_chemistry, fetch_chemistries, lookup_chemistry,
+    refresh_chemistries, remove_chemistry,
 };
 use tracing::info;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter, fmt, prelude::*};
@@ -92,6 +92,9 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::Chemistry(ChemistryCommand::Fetch(fetch_opts)) => {
             fetch_chemistries(af_home_path, fetch_opts)
+        }
+        Commands::Chemistry(ChemistryCommand::Detect(detect_opts)) => {
+            detect_chemistry(af_home_path, detect_opts)
         }
         // Inspect the status of simpleaf
         Commands::Inspect {} => inspect_simpleaf(crate_version!(), af_home_path),
