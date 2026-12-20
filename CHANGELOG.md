@@ -4,6 +4,63 @@
 > (2024-07-01); releases 0.18.0 through 0.26.2 are not recorded here. See the
 > git history and the GitHub releases page for that range.
 
+## [0.33.0](https://github.com/COMBINE-lab/simpleaf/compare/v0.32.0...v0.33.0) (2026-12-20)
+
+### Features
+
+* **Automatic chemistry detection & in-memory `seqproc` routing**: added
+  `simpleaf chemistry detect` and `--chemistry auto` on `simpleaf quant`,
+  powered by `tussl-chemistry`. Built-in fixed-geometry protocols (such as 10x
+  Chromium v2/v3/v4) execute directly via `piscem map-sc` with zero `seqproc`
+  overhead, while complex multi-segment / variable-anchor chemistries (BD
+  Rhapsody Enhanced Beads / V2, Parse Evercode v3, SPLiT-seq, Singleron, etc.)
+  route through `piscem map-sc --seqproc-geom`/`--seqproc-bind` in memory with
+  no temporary FASTQ files or FIFOs. Unsupported / unidentifiable protocols
+  and non-regular input streams (FIFOs) for `--chemistry auto` are rejected
+  up front with clear diagnostics
+  ([#229](https://github.com/COMBINE-lab/simpleaf/pull/229)).
+* **Opt-in blind chemistry discovery on `NoMatch`**: added `--blind-discover`
+  to `simpleaf chemistry detect` (experimental), using positional Shannon
+  entropy + nucleotide autocorrelation (CLPA) and squared Cohen's kappa
+  homopolymer/UMI detection to infer candidate barcode/UMI coordinates when no
+  known chemistry matches
+  ([#231](https://github.com/COMBINE-lab/simpleaf/pull/231)).
+* **Flex probe-set CSV preservation & probe-level `.h5ad` output**:
+  `simpleaf index --probe-csv` now copies `probe_set.csv` into the index
+  directory and records `probe_set_file` in `simpleaf_index.json`;
+  `simpleaf multiplex-quant` preserves `probe_set.csv` into `af_quant/` and,
+  when both `--probe-mtx` and `--anndata-out` are passed, writes
+  `alevin/probe_quants.h5ad` with the 10x probe-set CSV columns in `var` and
+  records `probe_set_path`, `probe_anndata_path`, and
+  `probe_conversion_duration_secs` in `simpleaf_multiplex_quant_info.json`
+  ([#232](https://github.com/COMBINE-lab/simpleaf/pull/232), building on
+  contributions from `@an-altosian`).
+
+### Dependencies & Compatibility
+
+* Updated to `roers 0.6.0` (`grangers 0.7.0`) and `af-anndata 0.6.0`
+  (`anndata 0.9.0`, single unified `polars 0.55.2`, pure-Rust `zlib-rs` for
+  `flate2`). All `.h5ad` files written via `--anndata-out` now use standard
+  HDF5 gzip/deflate compression (no Blosc), ensuring out-of-the-box
+  compatibility with plain Python `h5py` and `anndata` without `hdf5plugin`
+  ([#230](https://github.com/COMBINE-lab/simpleaf/pull/230)).
+* Updated `dist-workspace.toml` Apple Silicon runner from retired `macos-14`
+  to `macos-15`.
+
+### Notes
+
+* Base requirements remain `piscem >= 0.24.0` and `alevin-fry >= 0.19.0`.
+* Complex `seqproc`-backed chemistries (via `--chemistry auto` or explicit
+  `seqproc`-backed chemistry names) require `piscem >= 0.26.0` (verified
+  automatically via capability detection before mapping).
+
+### Acknowledgements
+
+* Blind CLPA + squared Cohen's kappa coordinate discovery
+  (`--blind-discover`) was adapted from
+  [VERNIER](https://github.com/openevidence/vernier) (Alexander Tarashansky,
+  OpenEvidence).
+
 ## [0.32.0](https://github.com/COMBINE-lab/simpleaf/compare/v0.31.0...v0.32.0) (2026-10-26)
 
 ### Features

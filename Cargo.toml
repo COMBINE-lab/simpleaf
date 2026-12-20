@@ -1,6 +1,6 @@
 [package]
 name = "simpleaf"
-version = "0.32.0"
+version = "0.33.0"
 edition = "2024"
 authors = [
   "Rob Patro <rob@cs.umd.edu>",
@@ -20,6 +20,7 @@ include = [
   "/src/utils/af_utils/*.rs",
   "/src/atac/*.rs",
   "/src/simpleaf_commands/*.rs",
+  "/resources/**",
   "/Cargo.toml",
   "/Cargo.lock",
   "/README.md",
@@ -44,8 +45,8 @@ seq_geom_parser = "1.1"
 # Legacy seq_geom_parser 0.3.0 and seq_geom_xform removed — salmon single-cell
 # mapping is deprecated, and piscem handles geometry strings directly.
 # All geometry validation uses seq_geom_parser 1.x (above).
-roers = { version = "0.5.1" }
-af-anndata = { version = "0.5.1" }
+roers = { version = "0.6.0" }
+af-anndata = { version = "0.6.0" }
 
 anyhow = "^1.0"
 clap = { version = "4.5.37", features = [
@@ -101,6 +102,14 @@ regex = { version = "1.11.1", default-features = false, features = [
 tempfile = "3.20"
 ureq = { version = "3.0.11", features = ["json"] }
 file-requirements = "0.1.0"
+tussl-chemistry = "0.1.0"
+sha2 = "0.10"
+
+[dev-dependencies]
+# Used in integration tests to validate and compile-check every bundled
+# `resources/seqproc/*.geom` script without adding `seqproc` to the `simpleaf`
+# release binary.
+seqproc = "0.1.1"
 
 # The profile that 'cargo dist' will build with
 [profile.dist]

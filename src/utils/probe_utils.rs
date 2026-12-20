@@ -148,6 +148,27 @@ pub fn insert_gene_name(
     Ok(())
 }
 
+/// Whether `a` and `b` refer to the same existing file. `std::fs::copy` onto
+/// the same file (including via a symlink or hardlink) empties it, so the
+/// probe-set CSV copies check this first.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// Write a `gene_id -> gene_name` map as a 2-column TSV (rows sorted by `gene_id`,
 /// since the map is a `BTreeMap`). Shared by both probe-index build paths.
 pub fn write_gene_id_to_name(map: &BTreeMap<String, String>, path: &Path) -> anyhow::Result<()> {
@@ -712,5 +733,25 @@ mod tests {
             fs::read_to_string(output).expect("failed to read collapsed t2g"),
             "P1\tG1\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_file_detects_hardlinks_and_symlinks() {
+        let td = tempdir().expect("failed to create tempdir");
+        let orig = td.path().join("orig.csv");
+        let hard = td.path().join("hard.csv");
+        let sym = td.path().join("sym.csv");
+        let other = td.path().join("other.csv");
+        fs::write(&orig, "a,b\n1,2\n").expect("failed to write orig");
+        fs::hard_link(&orig, &hard).expect("failed to create hardlink");
+        std::os::unix::fs::symlink(&orig, &sym).expect("failed to create symlink");
+        fs::write(&other, "a,b\n1,2\n").expect("failed to write other");
+
+        assert!(super::same_file(&orig, &orig));
+        assert!(super::same_file(&orig, &hard));
+        assert!(super::same_file(&orig, &sym));
+        assert!(!super::same_file(&orig, &other));
+        assert!(!super::same_file(&orig, &td.path().join("missing.csv")));
     }
 }

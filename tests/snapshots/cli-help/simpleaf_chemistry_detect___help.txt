@@ -1,0 +1,18 @@
+Detect the single-cell chemistry and read layout from sample FASTQ files
+
+Usage: simpleaf chemistry detect [OPTIONS] --reads1 <READS1>
+
+Options:
+  -1, --reads1 <READS1>              Path to read 1 FASTQ file (plain or gzipped)
+  -2, --reads2 <READS2>              Optional path to read 2 FASTQ file (plain or gzipped)
+      --sample-reads <SAMPLE_READS>  Number of reads to sample from each file [default: 100000]
+      --json                         Emit machine-readable JSON output
+      --all                          Include all candidate layouts in human-readable text output
+      --whitelist-dir <DIR>          Optional explicit directory holding `tussl-chemistry`
+                                     whitelists (defaults to `$ALEVIN_FRY_HOME/tchem_whitelists/`)
+      --blind-discover               Opt-in experimental fallback: if no known chemistry matches
+                                     (`Verdict::NoMatch`), run reference-free CLPA + squared Cohen's
+                                     kappa blind discovery on paired-end reads to propose candidate
+                                     CB/UMI/linker spans. Never overrides a known chemistry match
+  -h, --help                         Print help
+  -V, --version                      Print version

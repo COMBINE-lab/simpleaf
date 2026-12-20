@@ -1,4 +1,5 @@
 pub mod af_utils;
+pub mod blind_discovery;
 pub mod chem_utils;
 pub mod constants;
 pub mod jrsonnet_main;
@@ -7,4 +8,6 @@ pub mod probe_utils;
 pub mod prog_parsing_utils;
 pub mod prog_utils;
 pub mod remote;
+pub mod seqproc_utils;
+pub mod tchem_utils;
 pub mod workflow_utils;

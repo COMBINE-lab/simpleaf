@@ -9,6 +9,7 @@ Commands:
   clean    Remove cached permit list files that do not belong to any registered chemistries
   lookup   Look up chemistries in the local registry and print the details
   fetch    Download the permit list files for registered chemistries
+  detect   Detect the single-cell chemistry and read layout from sample FASTQ files
   help     Print this message or the help of the given subcommand(s)
 
 Options:
