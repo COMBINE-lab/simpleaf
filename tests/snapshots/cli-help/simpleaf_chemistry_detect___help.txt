@@ -10,5 +10,9 @@ Options:
       --all                          Include all candidate layouts in human-readable text output
       --whitelist-dir <DIR>          Optional explicit directory holding `tussl-chemistry`
                                      whitelists (defaults to `$ALEVIN_FRY_HOME/tchem_whitelists/`)
+      --blind-discover               Opt-in experimental fallback: if no known chemistry matches
+                                     (`Verdict::NoMatch`), run reference-free CLPA + squared Cohen's
+                                     kappa blind discovery on paired-end reads to propose candidate
+                                     CB/UMI/linker spans. Never overrides a known chemistry match
   -h, --help                         Print help
   -V, --version                      Print version

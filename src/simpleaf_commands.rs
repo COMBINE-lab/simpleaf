@@ -1145,6 +1145,12 @@ pub struct ChemistryDetectOpts {
     /// (defaults to `$ALEVIN_FRY_HOME/tchem_whitelists/`)
     #[arg(long, value_name = "DIR")]
     pub whitelist_dir: Option<PathBuf>,
+    /// Opt-in experimental fallback: if no known chemistry matches
+    /// (`Verdict::NoMatch`), run reference-free CLPA + squared Cohen's kappa
+    /// blind discovery on paired-end reads to propose candidate CB/UMI/linker
+    /// spans. Never overrides a known chemistry match.
+    #[arg(long)]
+    pub blind_discover: bool,
 }
 
 #[derive(Debug, Subcommand)]

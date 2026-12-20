@@ -888,6 +888,27 @@ pub fn detect_chemistry(
         detect_opts.sample_reads,
     )?;
 
+    let blind_discovery = if detect_opts.blind_discover && outcome.summary.verdict == "no_match" {
+        if let Some(ref r2) = detect_opts.reads2 {
+            Some(crate::utils::blind_discovery::discover_from_fastqs(
+                &detect_opts.reads1,
+                r2,
+                detect_opts.sample_reads.max(32_000),
+            )?)
+        } else {
+            Some(
+                crate::utils::blind_discovery::BlindDiscoveryResult::NoStructure {
+                    reads_analyzed: 0,
+                    reason: "Blind CLPA discovery requires paired-end reads (`-1` and `-2`)."
+                        .to_string(),
+                    conserved_motifs: Vec::new(),
+                },
+            )
+        }
+    } else {
+        None
+    };
+
     if detect_opts.json {
         let tchem_json: serde_json::Value = serde_json::from_str(
             &outcome
@@ -895,10 +916,15 @@ pub fn detect_chemistry(
                 .to_json(&detect_opts.reads1, detect_opts.reads2.as_deref())
                 .map_err(|e| anyhow::anyhow!("failed to serialize tussl-chemistry report: {e}"))?,
         )?;
-        let out = json!({
+        let mut out = json!({
             "simpleaf": outcome.summary,
             "tussl_chemistry": tchem_json,
         });
+        if let Some(ref bd) = blind_discovery {
+            out.as_object_mut()
+                .expect("JSON root is an object")
+                .insert("blind_discovery".to_string(), serde_json::to_value(bd)?);
+        }
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         print!("{}", outcome.report.to_text(detect_opts.all));
@@ -921,6 +947,12 @@ pub fn detect_chemistry(
                         .unwrap_or(&outcome.summary.verdict)
                 );
             }
+        }
+        if let Some(ref bd) = blind_discovery {
+            print!(
+                "{}",
+                crate::utils::blind_discovery::format_discovery_text(bd)
+            );
         }
     }
 
