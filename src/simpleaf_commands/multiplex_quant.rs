@@ -240,6 +240,16 @@ fn validate_alevin_fry_options(
                 "--probe-mtx",
             ));
         }
+        // Without `--index`, a FASTA `--probe-set` cannot supply a probe-to-gene
+        // CSV for the probe h5ad; fail now before building a piscem index.
+        if opts.anndata_out
+            && opts.index.is_none()
+            && opts.probe_set.as_deref().is_some_and(|p| !is_probe_csv(p))
+        {
+            bail!(
+                "--anndata-out with --probe-mtx writes the probe h5ad, but a FASTA probe set has no probe-to-gene map; give the 10x probe-set CSV with --probe-set."
+            );
+        }
     }
     Ok(())
 }
@@ -359,7 +369,7 @@ fn check_probe_set_source(
             "--anndata-out with --probe-mtx writes the probe h5ad, but a FASTA probe set has no probe-to-gene map; give the 10x probe-set CSV with --probe-set."
         ),
         None if probe_h5ad => bail!(
-            "--anndata-out with --probe-mtx writes the probe h5ad, but this index has no probe_set.csv (built before simpleaf 0.33.0); give the 10x probe-set CSV with --probe-set (it can be used together with --index <index dir>)."
+            "--anndata-out with --probe-mtx writes the probe h5ad, but this index has no probe_set.csv (built by an earlier simpleaf); give the 10x probe-set CSV with --probe-set (it can be used together with --index <index dir>)."
         ),
         None if probe_reference => info!(
             "af_quant/probe_set.csv is not written because the index has no probe-set CSV; give one with --probe-set."
@@ -406,7 +416,7 @@ fn copy_probe_set_into(probe_set: Option<&Path>, quant_output: &Path) -> anyhow:
 fn probe_set_for_dir(dir: Option<&Path>) -> Option<PathBuf> {
     dir.and_then(|d| {
         let candidate = d.join("probe_set.csv");
-        candidate.exists().then_some(candidate)
+        candidate.is_file().then_some(candidate)
     })
 }
 
@@ -906,7 +916,10 @@ pub fn multiplex_map_and_quant(af_home: &Path, mut opts: MultiplexQuantOpts) -> 
     let anndata_path = opts
         .anndata_out
         .then(|| quant_output.join("alevin").join("quants.h5ad"));
+    let probe_anndata_path = (opts.anndata_out && opts.probe_mtx)
+        .then(|| quant_output.join("alevin").join("probe_quants.h5ad"));
     let mut convert_duration_secs = None;
+    let mut probe_convert_duration_secs = None;
 
     // Write metadata before conversion so af-anndata can embed it into `uns`.
     let mut meta = json!({
@@ -923,6 +936,9 @@ pub fn multiplex_map_and_quant(af_home: &Path, mut opts: MultiplexQuantOpts) -> 
         "gene_id_to_name_path": gene_id_to_name_opt
             .as_ref()
             .map(|p| p.display().to_string()),
+        "probe_set_path": probe_set_opt
+            .as_ref()
+            .map(|p| p.display().to_string()),
         "map_cmd": map_cmd_str,
         "gpl_cmd": gpl_cmd_str,
         "collate_cmd": collate_cmd_str,
@@ -933,7 +949,9 @@ pub fn multiplex_map_and_quant(af_home: &Path, mut opts: MultiplexQuantOpts) -> 
         "collate_duration_secs": collate_duration.as_secs_f64(),
         "quant_duration_secs": quant_duration.as_secs_f64(),
         "anndata_path": anndata_path.as_ref().map(|p| p.display().to_string()),
+        "probe_anndata_path": probe_anndata_path.as_ref().map(|p| p.display().to_string()),
         "conversion_duration_secs": convert_duration_secs,
+        "probe_conversion_duration_secs": probe_convert_duration_secs,
         "total_duration_secs": start.elapsed().as_secs_f64(),
         "simpleaf_version": env!("CARGO_PKG_VERSION"),
     });
@@ -955,12 +973,15 @@ pub fn multiplex_map_and_quant(af_home: &Path, mut opts: MultiplexQuantOpts) -> 
         // The gene conversion only, as before the probe h5ad.
         convert_duration_secs = Some(convert_start.elapsed().as_secs_f64());
         if opts.probe_mtx {
+            let probe_convert_start = Instant::now();
             write_probe_h5ad(&quant_output, probe_set_opt.as_deref())?;
+            probe_convert_duration_secs = Some(probe_convert_start.elapsed().as_secs_f64());
         }
     }
 
     // === Rewrite pipeline metadata with final timing information ===
     meta["conversion_duration_secs"] = json!(convert_duration_secs);
+    meta["probe_conversion_duration_secs"] = json!(probe_convert_duration_secs);
     meta["total_duration_secs"] = json!(start.elapsed().as_secs_f64());
     write_multiplex_metadata(output_dir, &quant_output, &meta)?;
 
@@ -1125,7 +1146,15 @@ fn resolve_probe_index(
         let t2g =
             resolve_t2g_from_candidates(&candidates, &opts.output.join("resolved_t2g"), mode)?;
         let gene_id_to_name = gene_id_to_name_for_dir(Some(&cached_probe_index_dir));
-        let probe_set = probe_set_for_dir(Some(&cached_probe_index_dir));
+        // A cache slot written by an earlier simpleaf release may still be fresh
+        // (matching piscem, k and excluded_probes) without a `probe_set.csv` copy
+        // inside `probe_index/`; fall back to the already-downloaded registry CSV.
+        let probe_set = probe_set_for_dir(Some(&cached_probe_index_dir)).or_else(|| {
+            let downloaded = cache_dir
+                .join("downloads")
+                .join(format!("{}.csv", probe_info.name));
+            downloaded.is_file().then_some(downloaded)
+        });
         info!("Using cached probe index: {}", cached_probe_index.display());
         // Re-emit the empty-poison warning on cache hits too: otherwise a user
         // who first built at a k with an empty poison table would only ever see
@@ -2712,6 +2741,50 @@ GATCCTCT\tGATCCTCT\tBC003
                 "{run}"
             );
         }
+
+        // Simulate a fresh cache slot created by an earlier simpleaf release
+        // that did not copy `probe_set.csv` into `probe_index/`: auto mode must
+        // fall back to the already-downloaded registry CSV rather than failing.
+        fs::remove_file(slot_dir.join("probe_set.csv")).expect("failed to remove slot CSV");
+        let resolved = super::resolve_probe_index(
+            &af_home,
+            Some(&chem),
+            &opts,
+            &piscem_info,
+            ProbeT2gMode::Gene,
+        )
+        .expect("cache hit without slot CSV should still resolve");
+        assert_eq!(resolved.3, Some(downloads.join("probes.csv")));
+    }
+
+    #[test]
+    fn fasta_probe_set_with_probe_h5ad_is_rejected_before_index_build() {
+        let opts = parse_multiplex_quant_opts(&[
+            "-o",
+            "/tmp/out",
+            "--probe-set",
+            "/tmp/probes.fa",
+            "--anndata-out",
+            "--probe-mtx",
+        ]);
+        let caps = crate::utils::prog_utils::AlevinFryCapabilities {
+            quant_probe: true,
+            quant_dump_molecules: true,
+            quant_probe_dump_molecules: true,
+            probe_mtx: true,
+        };
+        let err = super::validate_alevin_fry_options(
+            &opts,
+            &caps,
+            super::gene_axis_reason(&opts, &caps),
+            Path::new("/usr/bin/alevin-fry"),
+        )
+        .expect_err("FASTA --probe-set with --anndata-out --probe-mtx must fail pre-flight");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("FASTA probe set has no probe-to-gene map"),
+            "{msg}"
+        );
     }
 
     #[test]

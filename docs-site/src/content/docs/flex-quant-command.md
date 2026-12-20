@@ -545,6 +545,7 @@ The command creates the requested output directory and writes:
 - `af_quant/simpleaf_map_info.json`: parsed mapping metadata copied into the quantification directory for downstream consumers such as AnnData conversion
 - `af_quant/simpleaf_multiplex_quant_info.json`: multiplex pipeline metadata copied into the quantification directory so it can be embedded into AnnData `uns`
 - `af_quant/gene_id_to_name.tsv`: optional gene ID to gene symbol/name mapping copied when available from the probe set or index
+- `af_quant/probe_set.csv`: optional copy of the original 10x probe-set CSV when available from `--probe-set`, the index, or the registry cache
 - `af_quant/alevin/quants.h5ad`: optional AnnData output written when `--anndata-out` is requested
 - `af_quant/alevin/probe_quants.h5ad`: optional probe AnnData output written when both `--anndata-out` and `--probe-mtx` are requested
 - `af_quant/alevin/molecules.parquet`: optional molecule table written when `--dump-molecules` is requested
