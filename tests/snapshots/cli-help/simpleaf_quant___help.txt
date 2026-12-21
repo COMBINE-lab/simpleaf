@@ -221,3 +221,54 @@ Output Options:
 
           Requires an alevin-fry whose `quant` has `--dump-molecules`; simpleaf checks this before
           any work starts.
+
+Cell Calling Options:
+      --call-cells
+          Run post-quantification ambient-aware cell calling (`alevin-fry call-cells`) after
+          quantification, writing outputs to `<output>/af_call_cells`.
+
+          Works best with unfiltered permit lists (`--unfiltered-pl`). When combined with
+          `--anndata-out`, also writes a filtered `<output>/af_call_cells/alevin/quants.h5ad`
+          alongside the unfiltered `af_quant/alevin/quants.h5ad`.
+
+      --call-cells-method <CALL_CELLS_METHOD>
+          Cell-calling method forwarded to `alevin-fry call-cells --method` (`joint`, `emptydrops`,
+          or `zipf-bhatt`). Left unset, alevin-fry's default applies
+
+          Possible values:
+          - joint:      Deterministic 3-axis joint caller (bimodal depth + DM MLE + optional USA
+            f_U)
+          - emptydrops: Deterministic analytical EmptyDrops baseline (OrdMag knee + DM NLL rescue)
+          - zipf-bhatt: Legacy v0.20.0 Zipf + Poissonized Bhattacharyya caller
+
+      --call-cells-fdr <FDR>
+          Benjamini-Hochberg FDR threshold forwarded to `alevin-fry call-cells --fdr`
+
+      --call-cells-min-rescue-umis <MINUMIS>
+          Minimum UMI total for rescue candidates, forwarded to `alevin-fry call-cells
+          --min-rescue-umis`
+
+      --call-cells-min-rescue-h2 <MINH2>
+          Minimum excess Hellinger divergence from ambient RNA required for rescue, forwarded to
+          `alevin-fry call-cells --min-rescue-h2`
+
+      --call-cells-use-nuclear-fraction
+          Incorporate USA unspliced/(spliced+unspliced) nuclear fraction into snRNA soup pruning and
+          sub-knee rescue (recommended for snRNA; requires USA-mode input)
+
+      --call-cells-no-per-sample
+          Disable automatic per-sample stratification on multi-sample (e.g. Flex) matrices
+
+      --call-cells-no-prune
+          Disable above-knee ambient-soup plateau pruning
+
+      --call-cells-no-rescue
+          Disable ambient-divergent rescue
+
+      --call-cells-write-filtered-mtx
+          Also write a filtered `alevin/quants_mat.{mtx,rows,cols}` inside `af_call_cells`
+          containing only called cells (automatically enabled when `--anndata-out` is set)
+
+      --call-cells-force
+          Override `alevin-fry call-cells` pre-filtered input safeguards (forwarded as `--force`;
+          diagnostic warnings are still recorded in `call_cells.json`)

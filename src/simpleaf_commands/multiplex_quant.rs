@@ -251,6 +251,8 @@ fn validate_alevin_fry_options(
             );
         }
     }
+    opts.call_cells
+        .validate_and_check_capabilities(Some(alevin_fry), Some(af_caps))?;
     Ok(())
 }
 
@@ -977,6 +979,28 @@ pub fn multiplex_map_and_quant(af_home: &Path, mut opts: MultiplexQuantOpts) -> 
             write_probe_h5ad(&quant_output, probe_set_opt.as_deref())?;
             probe_convert_duration_secs = Some(probe_convert_start.elapsed().as_secs_f64());
         }
+    }
+
+    if opts.call_cells.call_cells {
+        let cc_dir = output_dir.join("af_call_cells");
+        let cc = super::call_cells::run_call_cells_stage(
+            &alevin_fry_info.exe_path,
+            &quant_output,
+            &cc_dir,
+            opts.threads,
+            &opts.call_cells,
+            opts.anndata_out,
+        )?;
+        meta["call_cells_cmd"] = json!(cc.cmd_string);
+        meta["call_cells_outdir"] = json!(cc.out_dir.display().to_string());
+        meta["call_cells_duration_secs"] = json!(cc.duration.as_secs_f64());
+        meta["call_cells_anndata_path"] =
+            json!(cc.anndata_path.as_ref().map(|p| p.display().to_string()));
+        meta["call_cells_conversion_duration_secs"] =
+            json!(cc.anndata_duration.map(|d| d.as_secs_f64()));
+        meta["call_cells_n_called"] = json!(cc.n_cells_called);
+        meta["call_cells_prefiltered_input_detected"] = json!(cc.prefiltered_input_detected);
+        meta["call_cells_warnings"] = json!(cc.warnings);
     }
 
     // === Rewrite pipeline metadata with final timing information ===
@@ -1923,6 +1947,7 @@ GATCCTCT\tGATCCTCT\tBC003
             quant_dump_molecules: quant_outputs,
             quant_probe_dump_molecules: quant_probe && quant_outputs,
             probe_mtx: quant_probe && quant_outputs,
+            ..AlevinFryCapabilities::default()
         }
     }
 
@@ -2188,6 +2213,7 @@ GATCCTCT\tGATCCTCT\tBC003
             quant_dump_molecules: true,
             quant_probe_dump_molecules: false,
             probe_mtx: true,
+            ..AlevinFryCapabilities::default()
         };
         assert!(
             check(
@@ -2214,6 +2240,7 @@ GATCCTCT\tGATCCTCT\tBC003
                 quant_dump_molecules: true,
                 quant_probe_dump_molecules: true,
                 probe_mtx: false,
+                ..AlevinFryCapabilities::default()
             },
         )
         .expect_err("--probe-mtx must be listed by quant-probe");
@@ -2772,6 +2799,7 @@ GATCCTCT\tGATCCTCT\tBC003
             quant_dump_molecules: true,
             quant_probe_dump_molecules: true,
             probe_mtx: true,
+            ..crate::utils::prog_utils::AlevinFryCapabilities::default()
         };
         let err = super::validate_alevin_fry_options(
             &opts,
