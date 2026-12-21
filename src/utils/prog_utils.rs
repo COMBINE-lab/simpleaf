@@ -478,29 +478,51 @@ pub struct AlevinFryCapabilities {
     pub quant_probe_dump_molecules: bool,
     /// `quant-probe --probe-mtx`: also writes the probe x cell matrix.
     pub probe_mtx: bool,
+    /// The `call-cells` subcommand: post-quantification ambient-aware cell calling.
+    pub call_cells: bool,
+    /// `call-cells --method`: selectable cell-calling method (`joint`, `emptydrops`, `zipf-bhatt`).
+    pub call_cells_method: bool,
+    /// `call-cells --use-nuclear-fraction`: USA nuclear-fraction snRNA mode.
+    pub call_cells_use_nuclear_fraction: bool,
+    /// `call-cells --no-per-sample`: disable per-sample stratification.
+    pub call_cells_no_per_sample: bool,
+    /// `call-cells --force`: override pre-filtered input safeguards.
+    pub call_cells_force: bool,
 }
 
 impl AlevinFryCapabilities {
-    /// Read the capabilities off the `--help` text of `quant` and of
-    /// `quant-probe`, the latter `None` on a build that has no such
-    /// subcommand.
-    pub fn from_help(quant_help: &str, quant_probe_help: Option<&str>) -> Self {
+    /// Read the capabilities off the `--help` text of `quant`, `quant-probe`,
+    /// and `call-cells` (the latter two `None` on builds without those subcommands).
+    pub fn from_help(
+        quant_help: &str,
+        quant_probe_help: Option<&str>,
+        call_cells_help: Option<&str>,
+    ) -> Self {
         Self {
             quant_probe: quant_probe_help.is_some(),
             quant_dump_molecules: help_defines_flag(quant_help, "--dump-molecules"),
             quant_probe_dump_molecules: quant_probe_help
                 .is_some_and(|help| help_defines_flag(help, "--dump-molecules")),
             probe_mtx: quant_probe_help.is_some_and(|help| help_defines_flag(help, "--probe-mtx")),
+            call_cells: call_cells_help.is_some(),
+            call_cells_method: call_cells_help
+                .is_some_and(|help| help_defines_flag(help, "--method")),
+            call_cells_use_nuclear_fraction: call_cells_help
+                .is_some_and(|help| help_defines_flag(help, "--use-nuclear-fraction")),
+            call_cells_no_per_sample: call_cells_help
+                .is_some_and(|help| help_defines_flag(help, "--no-per-sample")),
+            call_cells_force: call_cells_help
+                .is_some_and(|help| help_defines_flag(help, "--force")),
         }
     }
 
-    /// Run `quant --help` and `quant-probe --help` once each on the given
-    /// alevin-fry.
+    /// Run `quant --help`, `quant-probe --help`, and `call-cells --help` once
+    /// each on the given alevin-fry.
     ///
-    /// `quant-probe` failing is how a build without that subcommand answers,
-    /// so it is not reported. A `quant` whose help cannot be read is, and
-    /// leaves the optional options off -- what simpleaf assumed before it
-    /// checked.
+    /// `quant-probe` and `call-cells` failing is how a build without those
+    /// subcommands answers, so it is not reported. A `quant` whose help cannot
+    /// be read is, and leaves the optional options off -- what simpleaf assumed
+    /// before it checked.
     pub fn detect(alevin_fry: &Path) -> Self {
         let help = |subcommand: &str| -> Option<String> {
             match Command::new(alevin_fry)
@@ -533,13 +555,25 @@ impl AlevinFryCapabilities {
             );
         }
         let quant_probe_help = help("quant-probe");
+        let call_cells_help = help("call-cells");
         let caps = Self::from_help(
             quant_help.as_deref().unwrap_or(""),
             quant_probe_help.as_deref(),
+            call_cells_help.as_deref(),
         );
         debug!("alevin-fry capabilities: {:?}", caps);
         caps
     }
+}
+
+/// The error for a simpleaf option that requires an alevin-fry subcommand
+/// missing from the configured binary.
+pub fn missing_alevin_fry_subcommand(alevin_fry: &Path, subcommand: &str) -> anyhow::Error {
+    anyhow!(
+        "this option needs an alevin-fry with the `{subcommand}` subcommand, but `{} {subcommand} \
+         --help` failed. Upgrade alevin-fry (e.g. >= 0.21.0) and re-run `simpleaf set-paths`.",
+        alevin_fry.display()
+    )
 }
 
 /// The error for a simpleaf option that is forwarded as alevin-fry's
@@ -1282,41 +1316,56 @@ Options:
   -h, --help                     Print help
 ";
 
+    const CALL_CELLS_HELP: &str = "\
+Options:
+      --method <METHOD>          cell-calling algorithm
+      --use-nuclear-fraction     incorporate USA nuclear fraction
+      --no-per-sample            disable per-sample stratification
+      --force                    override pre-filtered input safeguards
+  -h, --help                     Print help
+";
+
     #[test]
     fn capabilities_are_read_off_the_help_text() {
-        // 0.18.3 has no `quant-probe`, so `--help` for it does not run.
+        // 0.18.3 has no `quant-probe` or `call-cells`.
         assert_eq!(
-            AlevinFryCapabilities::from_help(QUANT_HELP_0_18_3, None),
+            AlevinFryCapabilities::from_help(QUANT_HELP_0_18_3, None, None),
             AlevinFryCapabilities::default()
         );
         // The RAD v2 integration build writes the molecule table but still has
-        // no `quant-probe`, so a probe-set run stays on the gene axis.
+        // no `quant-probe` or `call-cells`.
         assert_eq!(
-            AlevinFryCapabilities::from_help(QUANT_HELP_INTEGRATION, None),
+            AlevinFryCapabilities::from_help(QUANT_HELP_INTEGRATION, None, None),
             AlevinFryCapabilities {
                 quant_probe: false,
                 quant_dump_molecules: true,
                 ..AlevinFryCapabilities::default()
             }
         );
-        // A build with `quant-probe`. Its options are read off *its* help: the
-        // molecule table is listed by both subcommands here, `--probe-mtx` by
-        // `quant-probe` alone.
+        // A build with `quant-probe` and `call-cells`.
         assert_eq!(
-            AlevinFryCapabilities::from_help(QUANT_HELP_INTEGRATION, Some(QUANT_PROBE_HELP)),
+            AlevinFryCapabilities::from_help(
+                QUANT_HELP_INTEGRATION,
+                Some(QUANT_PROBE_HELP),
+                Some(CALL_CELLS_HELP)
+            ),
             AlevinFryCapabilities {
                 quant_probe: true,
                 quant_dump_molecules: true,
                 quant_probe_dump_molecules: true,
                 probe_mtx: true,
+                call_cells: true,
+                call_cells_method: true,
+                call_cells_use_nuclear_fraction: true,
+                call_cells_no_per_sample: true,
+                call_cells_force: true,
             }
         );
         // `--probe-mtx` on `quant` does not count: it is passed to `quant-probe`.
-        assert!(!AlevinFryCapabilities::from_help(QUANT_PROBE_HELP, None).probe_mtx);
-        // No help text at all (the subcommand could not be run) means no
-        // optional options, i.e. what simpleaf assumed before it checked.
+        assert!(!AlevinFryCapabilities::from_help(QUANT_PROBE_HELP, None, None).probe_mtx);
+        // No help text at all means no optional options.
         assert_eq!(
-            AlevinFryCapabilities::from_help("", None),
+            AlevinFryCapabilities::from_help("", None, None),
             AlevinFryCapabilities::default()
         );
     }
@@ -1367,6 +1416,7 @@ Options:
                  case \"$1\" in\n\
                  quant) echo '      --dump-molecules  x' ;;\n\
                  quant-probe) echo '      --probe-mtx  x' ;;\n\
+                 call-cells) printf '      --method <M>  x\\n      --use-nuclear-fraction  x\\n      --force  x\\n' ;;\n\
                  *) exit 2 ;;\n\
                  esac\n",
                 log.display()
@@ -1380,11 +1430,16 @@ Options:
                 quant_dump_molecules: true,
                 quant_probe_dump_molecules: false,
                 probe_mtx: true,
+                call_cells: true,
+                call_cells_method: true,
+                call_cells_use_nuclear_fraction: true,
+                call_cells_no_per_sample: false,
+                call_cells_force: true,
             }
         );
         assert_eq!(
             fs::read_to_string(&log).expect("read log"),
-            "quant --help\nquant-probe --help\n"
+            "quant --help\nquant-probe --help\ncall-cells --help\n"
         );
 
         // A build without the subcommand: `quant-probe --help` exits non-zero,

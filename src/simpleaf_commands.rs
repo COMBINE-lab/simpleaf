@@ -4,6 +4,7 @@ pub use self::inspect::inspect_simpleaf;
 pub mod refresh;
 pub use self::refresh::refresh_prog_info;
 
+pub(crate) mod call_cells;
 pub mod chemistry;
 
 pub mod paths;
@@ -435,6 +436,188 @@ impl CompressCodec {
     }
 }
 
+/// Cell-calling algorithm forwarded to `alevin-fry call-cells --method`.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallCellsMethodArg {
+    /// Deterministic 3-axis joint caller (bimodal depth + DM MLE + optional USA f_U).
+    Joint,
+    /// Deterministic analytical EmptyDrops baseline (OrdMag knee + DM NLL rescue).
+    #[value(name = "emptydrops")]
+    EmptyDrops,
+    /// Legacy v0.20.0 Zipf + Poissonized Bhattacharyya caller.
+    #[value(name = "zipf-bhatt")]
+    ZipfBhatt,
+}
+
+impl CallCellsMethodArg {
+    pub(crate) fn as_cli(self) -> &'static str {
+        match self {
+            Self::Joint => "joint",
+            Self::EmptyDrops => "emptydrops",
+            Self::ZipfBhatt => "zipf-bhatt",
+        }
+    }
+}
+
+/// Optional post-quantification ambient-aware cell calling options forwarded to
+/// `alevin-fry call-cells` (shared by `quant` and `multiplex-quant`).
+#[derive(Args, Clone, Debug, Default)]
+pub struct CallCellsOpts {
+    /// Run post-quantification ambient-aware cell calling (`alevin-fry call-cells`)
+    /// after quantification, writing outputs to `<output>/af_call_cells`.
+    ///
+    /// Works best with unfiltered permit lists (`--unfiltered-pl`). When combined
+    /// with `--anndata-out`, also writes a filtered `<output>/af_call_cells/alevin/quants.h5ad`
+    /// alongside the unfiltered `af_quant/alevin/quants.h5ad`.
+    #[arg(long, help_heading = "Cell Calling Options")]
+    pub call_cells: bool,
+
+    /// Cell-calling method forwarded to `alevin-fry call-cells --method`
+    /// (`joint`, `emptydrops`, or `zipf-bhatt`). Left unset, alevin-fry's default applies.
+    #[arg(long, value_enum, help_heading = "Cell Calling Options")]
+    pub call_cells_method: Option<CallCellsMethodArg>,
+
+    /// Benjamini-Hochberg FDR threshold forwarded to `alevin-fry call-cells --fdr`.
+    #[arg(long, value_name = "FDR", help_heading = "Cell Calling Options")]
+    pub call_cells_fdr: Option<f64>,
+
+    /// Minimum UMI total for rescue candidates, forwarded to `alevin-fry call-cells --min-rescue-umis`.
+    #[arg(long, value_name = "MINUMIS", help_heading = "Cell Calling Options")]
+    pub call_cells_min_rescue_umis: Option<f64>,
+
+    /// Minimum excess Hellinger divergence from ambient RNA required for rescue,
+    /// forwarded to `alevin-fry call-cells --min-rescue-h2`.
+    #[arg(long, value_name = "MINH2", help_heading = "Cell Calling Options")]
+    pub call_cells_min_rescue_h2: Option<f64>,
+
+    /// Incorporate USA unspliced/(spliced+unspliced) nuclear fraction into snRNA
+    /// soup pruning and sub-knee rescue (recommended for snRNA; requires USA-mode input).
+    #[arg(long, help_heading = "Cell Calling Options")]
+    pub call_cells_use_nuclear_fraction: bool,
+
+    /// Disable automatic per-sample stratification on multi-sample (e.g. Flex) matrices.
+    #[arg(long, help_heading = "Cell Calling Options")]
+    pub call_cells_no_per_sample: bool,
+
+    /// Disable above-knee ambient-soup plateau pruning.
+    #[arg(long, help_heading = "Cell Calling Options")]
+    pub call_cells_no_prune: bool,
+
+    /// Disable ambient-divergent rescue.
+    #[arg(long, help_heading = "Cell Calling Options")]
+    pub call_cells_no_rescue: bool,
+
+    /// Also write a filtered `alevin/quants_mat.{mtx,rows,cols}` inside `af_call_cells`
+    /// containing only called cells (automatically enabled when `--anndata-out` is set).
+    #[arg(long, help_heading = "Cell Calling Options")]
+    pub call_cells_write_filtered_mtx: bool,
+
+    /// Override `alevin-fry call-cells` pre-filtered input safeguards (forwarded as `--force`;
+    /// diagnostic warnings are still recorded in `call_cells.json`).
+    #[arg(long, help_heading = "Cell Calling Options")]
+    pub call_cells_force: bool,
+}
+
+impl CallCellsOpts {
+    pub(crate) fn any_suboption_set(&self) -> bool {
+        self.call_cells_method.is_some()
+            || self.call_cells_fdr.is_some()
+            || self.call_cells_min_rescue_umis.is_some()
+            || self.call_cells_min_rescue_h2.is_some()
+            || self.call_cells_use_nuclear_fraction
+            || self.call_cells_no_per_sample
+            || self.call_cells_no_prune
+            || self.call_cells_no_rescue
+            || self.call_cells_write_filtered_mtx
+            || self.call_cells_force
+    }
+
+    pub(crate) fn validate_and_check_capabilities(
+        &self,
+        alevin_fry: Option<&std::path::Path>,
+        caps: Option<&crate::utils::prog_utils::AlevinFryCapabilities>,
+    ) -> anyhow::Result<()> {
+        if !self.call_cells {
+            if self.any_suboption_set() {
+                anyhow::bail!(
+                    "`--call-cells-*` options require `--call-cells` to enable post-quantification cell calling"
+                );
+            }
+            return Ok(());
+        }
+        if let (Some(af), Some(caps)) = (alevin_fry, caps) {
+            if !caps.call_cells {
+                return Err(crate::utils::prog_utils::missing_alevin_fry_subcommand(
+                    af,
+                    "call-cells",
+                ));
+            }
+            if self.call_cells_method.is_some() && !caps.call_cells_method {
+                return Err(crate::utils::prog_utils::missing_alevin_fry_option(
+                    af,
+                    "call-cells",
+                    "--method",
+                ));
+            }
+            if self.call_cells_use_nuclear_fraction && !caps.call_cells_use_nuclear_fraction {
+                return Err(crate::utils::prog_utils::missing_alevin_fry_option(
+                    af,
+                    "call-cells",
+                    "--use-nuclear-fraction",
+                ));
+            }
+            if self.call_cells_no_per_sample && !caps.call_cells_no_per_sample {
+                return Err(crate::utils::prog_utils::missing_alevin_fry_option(
+                    af,
+                    "call-cells",
+                    "--no-per-sample",
+                ));
+            }
+            if self.call_cells_force && !caps.call_cells_force {
+                return Err(crate::utils::prog_utils::missing_alevin_fry_option(
+                    af,
+                    "call-cells",
+                    "--force",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn append_to(&self, command: &mut std::process::Command, anndata_out: bool) {
+        if let Some(method) = self.call_cells_method {
+            command.arg("--method").arg(method.as_cli());
+        }
+        if let Some(fdr) = self.call_cells_fdr {
+            command.arg("--fdr").arg(fdr.to_string());
+        }
+        if let Some(min_umis) = self.call_cells_min_rescue_umis {
+            command.arg("--min-rescue-umis").arg(min_umis.to_string());
+        }
+        if let Some(min_h2) = self.call_cells_min_rescue_h2 {
+            command.arg("--min-rescue-h2").arg(min_h2.to_string());
+        }
+        if self.call_cells_use_nuclear_fraction {
+            command.arg("--use-nuclear-fraction");
+        }
+        if self.call_cells_no_per_sample {
+            command.arg("--no-per-sample");
+        }
+        if self.call_cells_no_prune {
+            command.arg("--no-prune");
+        }
+        if self.call_cells_no_rescue {
+            command.arg("--no-rescue");
+        }
+        if self.call_cells_force {
+            command.arg("--force");
+        }
+        if self.call_cells_write_filtered_mtx || anndata_out {
+            command.arg("--write-filtered-mtx");
+        }
+    }
+}
+
 /// Optional collation resource override shared by RNA workflows.
 #[derive(Args, Clone, Debug, Default)]
 pub struct CollationResourceOpts {
@@ -834,6 +1017,9 @@ pub struct MapQuantOpts {
     /// any work starts.
     #[arg(long, help_heading = "Output Options")]
     pub dump_molecules: bool,
+
+    #[command(flatten)]
+    pub call_cells: CallCellsOpts,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -1447,6 +1633,9 @@ pub struct MultiplexQuantOpts {
     /// With `--anndata-out`, also write it as `alevin/probe_quants.h5ad`.
     #[arg(long, help_heading = "Output Options")]
     pub probe_mtx: bool,
+
+    #[command(flatten)]
+    pub call_cells: CallCellsOpts,
 }
 
 #[derive(Debug, Subcommand)]
