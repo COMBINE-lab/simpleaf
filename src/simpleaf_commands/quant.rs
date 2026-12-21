@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 use super::MapQuantOpts;
+use super::call_cells::{self, CallCellsStageOutput};
 use crate::utils::chem_utils::ExpectedOri;
 use crate::utils::constants::{CHEMISTRIES_PATH, NUM_SAMPLE_LINES};
 
@@ -308,17 +309,33 @@ fn resolve_quant_setup(
     // stale registration only surfaces deep in `collate` (e.g. `--compress`
     // needs alevin-fry >= 0.18.3).
     crate::utils::prog_utils::ensure_alevin_fry_version(&rp)?;
-    // Likewise for `--dump-molecules`, which only some alevin-fry builds have.
-    // The version string cannot tell those builds apart, so ask its `--help`.
-    if opts.dump_molecules
-        && let Some(af) = rp.alevin_fry.as_ref()
-        && !prog_utils::AlevinFryCapabilities::detect(&af.exe_path).quant_dump_molecules
+    // Likewise for `--dump-molecules` and `--call-cells`, which only some alevin-fry
+    // builds have. The version string cannot tell those builds apart, so ask `--help`.
+    if opts.call_cells.call_cells
+        && !opts.call_cells.call_cells_force
+        && opts.unfiltered_pl.is_none()
     {
-        return Err(prog_utils::missing_alevin_fry_option(
-            &af.exe_path,
-            "quant",
-            "--dump-molecules",
-        ));
+        bail!(
+            "`--call-cells` expects an unfiltered permit list (`--unfiltered-pl`) so the \
+             empty-droplet tail is retained; either switch to `--unfiltered-pl` or pass \
+             `--call-cells-force` to override"
+        );
+    }
+    if opts.dump_molecules || opts.call_cells.call_cells || opts.call_cells.any_suboption_set() {
+        let af_path = rp.alevin_fry.as_ref().map(|af| af.exe_path.as_path());
+        let af_caps = af_path.map(prog_utils::AlevinFryCapabilities::detect);
+        if opts.dump_molecules
+            && let (Some(af), Some(caps)) = (af_path, af_caps.as_ref())
+            && !caps.quant_dump_molecules
+        {
+            return Err(prog_utils::missing_alevin_fry_option(
+                af,
+                "quant",
+                "--dump-molecules",
+            ));
+        }
+        opts.call_cells
+            .validate_and_check_capabilities(af_path, af_caps.as_ref())?;
     }
 
     let index_meta = index_meta::resolve_quant_index(opts.index.clone())?;
@@ -808,6 +825,7 @@ fn write_quant_log(
     mapping: &MappingStageOutput,
     quant_stage: &QuantStageOutput,
     convert_duration: Option<Duration>,
+    call_cells_stage: Option<&CallCellsStageOutput>,
 ) -> anyhow::Result<()> {
     let af_quant_info_file = opts.output.join("simpleaf_quant_log.json");
     let mut af_quant_info = json!({
@@ -832,6 +850,20 @@ fn write_quant_log(
 
     if let Some(ctime) = convert_duration {
         af_quant_info["time_info"]["conversion_time"] = json!(ctime);
+    }
+    if let Some(cc) = call_cells_stage {
+        af_quant_info["time_info"]["call_cells_time"] = json!(cc.duration);
+        if let Some(cc_conv) = cc.anndata_duration {
+            af_quant_info["time_info"]["call_cells_conversion_time"] = json!(cc_conv);
+        }
+        af_quant_info["cmd_info"]["call_cells_cmd"] = json!(cc.cmd_string);
+        af_quant_info["call_cells_info"] = json!({
+            "outdir": cc.out_dir.display().to_string(),
+            "anndata_path": cc.anndata_path.as_ref().map(|p| p.display().to_string()),
+            "n_cells_called": cc.n_cells_called,
+            "prefiltered_input_detected": cc.prefiltered_input_detected,
+            "warnings": cc.warnings,
+        });
     }
     if let Some(outputs) = prog_parsing_utils::requested_quant_outputs(
         &quant_stage.gpl_output,
@@ -861,7 +893,33 @@ pub fn map_and_quant(af_home_path: &Path, opts: MapQuantOpts) -> anyhow::Result<
         convert_duration = Some(convert_start.elapsed());
     }
 
-    write_quant_log(&opts, &setup, &mapping, &quant_stage, convert_duration)
+    let call_cells_stage = if opts.call_cells.call_cells {
+        let af_exe = setup
+            .rp
+            .alevin_fry
+            .as_ref()
+            .context("alevin-fry path missing from runtime configuration")?;
+        let cc_dir = opts.output.join("af_call_cells");
+        Some(call_cells::run_call_cells_stage(
+            &af_exe.exe_path,
+            &quant_stage.gpl_output,
+            &cc_dir,
+            opts.threads,
+            &opts.call_cells,
+            opts.anndata_out,
+        )?)
+    } else {
+        None
+    };
+
+    write_quant_log(
+        &opts,
+        &setup,
+        &mapping,
+        &quant_stage,
+        convert_duration,
+        call_cells_stage.as_ref(),
+    )
 }
 
 #[cfg(test)]
@@ -1152,5 +1210,59 @@ mod tests {
 
         std::fs::write(map_dir.path().join("map_info.json"), "not json").unwrap();
         assert_eq!(pre_mapped_map_info(map_dir.path()), placeholder);
+    }
+
+    #[test]
+    fn call_cells_cli_options_parse_and_forward_cleanly() {
+        let opts = parse_quant_opts(&[
+            "quant",
+            "-c",
+            "10xv3",
+            "-o",
+            "/tmp/out",
+            "-r",
+            "cr-like-em",
+            "-u",
+            "--map-dir",
+            "/tmp/mapped",
+            "--call-cells",
+            "--call-cells-method",
+            "joint",
+            "--call-cells-use-nuclear-fraction",
+            "--call-cells-fdr",
+            "0.005",
+            "--call-cells-min-rescue-umis",
+            "30",
+            "--call-cells-min-rescue-h2",
+            "0.2",
+            "--call-cells-no-per-sample",
+            "--call-cells-force",
+            "--anndata-out",
+        ]);
+        assert!(opts.call_cells.call_cells);
+        assert!(opts.call_cells.call_cells_use_nuclear_fraction);
+        let mut cmd = std::process::Command::new("alevin-fry");
+        opts.call_cells.append_to(&mut cmd, opts.anndata_out);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--method",
+                "joint",
+                "--fdr",
+                "0.005",
+                "--min-rescue-umis",
+                "30",
+                "--min-rescue-h2",
+                "0.2",
+                "--use-nuclear-fraction",
+                "--no-per-sample",
+                "--force",
+                "--write-filtered-mtx",
+            ]
+        );
     }
 }
