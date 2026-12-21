@@ -4,6 +4,43 @@
 > (2024-07-01); releases 0.18.0 through 0.26.2 are not recorded here. See the
 > git history and the GitHub releases page for that range.
 
+## [0.34.0](https://github.com/COMBINE-lab/simpleaf/compare/v0.33.0...v0.34.0) (2026-12-21)
+
+### Features
+
+* **Optional post-quantification ambient-aware cell calling (`--call-cells`)**:
+  added flattened `CallCellsOpts` to both `simpleaf quant` and
+  `simpleaf multiplex-quant` (`--call-cells`, `--call-cells-method`,
+  `--call-cells-fdr`, `--call-cells-min-rescue-umis`,
+  `--call-cells-min-rescue-h2`, `--call-cells-use-nuclear-fraction`,
+  `--call-cells-no-per-sample`, `--call-cells-no-prune`,
+  `--call-cells-no-rescue`, `--call-cells-write-filtered-mtx`,
+  `--call-cells-force`), writing cell-calling outputs into
+  `<output>/af_call_cells` and recording command, timing, called-cell count,
+  and pre-filtered warnings in `simpleaf_quant_log.json` and
+  `simpleaf_multiplex_quant_info.json`
+  ([#234](https://github.com/COMBINE-lab/simpleaf/pull/234)).
+* **Automatic filtered `.h5ad` export with `--call-cells --anndata-out`**:
+  when both flags are enabled, `simpleaf` automatically requests
+  `--write-filtered-mtx`, stages metadata and exact row-index-filtered
+  `featureDump.txt` (multi-sample safe), and writes
+  `<output>/af_call_cells/alevin/quants.h5ad` while preserving the unfiltered
+  `af_quant/alevin/quants.h5ad`
+  ([#234](https://github.com/COMBINE-lab/simpleaf/pull/234)).
+* **Fail-fast capability & permit-list preflight checks**: extended
+  `AlevinFryCapabilities` to probe `alevin-fry call-cells --help` up front
+  before mapping starts, and rejected `simpleaf quant --call-cells` with
+  pre-filtered permit-list modes unless `--call-cells-force` is passed
+  ([#234](https://github.com/COMBINE-lab/simpleaf/pull/234)).
+
+### Notes
+
+* Base requirements remain `piscem >= 0.24.0` and `alevin-fry >= 0.19.0`.
+* `--call-cells` (and its `--call-cells-method`, `--call-cells-use-nuclear-fraction`,
+  `--call-cells-no-per-sample`, and `--call-cells-force` options) require
+  `alevin-fry >= 0.21.0` (verified automatically via capability detection
+  before mapping).
+
 ## [0.33.0](https://github.com/COMBINE-lab/simpleaf/compare/v0.32.0...v0.33.0) (2026-12-20)
 
 ### Features
